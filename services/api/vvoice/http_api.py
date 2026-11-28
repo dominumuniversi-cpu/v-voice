@@ -281,6 +281,14 @@ def handle(method: str, path: str, raw_body: str = "", *, sender: Any = None,
                 # Без этой поправки /health показывал whisper и fake рядом с выбранными
                 # «Mistral» и «Speechmatics», и экран говорил одно, а работал другое.
                 _apply_chosen(live, connections)
+                # «Готово» здесь значит «настроено», а не «ключ рабочий». Но если беззвучная проверка
+                # уже показала отказ распознавания — честнее сказать это, чем зелёное «готово».
+                from .models_check import asr_refusal
+
+                refusal = asr_refusal(settings)
+                if refusal and isinstance(live.get("asr"), dict):
+                    live["asr"]["ready"] = False
+                    live["asr"]["refusal"] = refusal
             return Response(200, {"status": "ok", "service": "v-voice", "version": "1",
                                   "settings": live})
         if path == "/api/v1/presets":

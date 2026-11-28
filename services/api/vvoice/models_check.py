@@ -161,9 +161,31 @@ def check_models(runtime: Any) -> dict[str, Any]:
     """
     guess = _probe_llm(_live(runtime, "llm"))
     heard = _probe_asr(_live(runtime, "asr"))
-    parts = [str(guess.get("message") or "").strip()]
+    # Вывод о работе сервиса — это ДВА ответа: понимание и распознавание. Человек спрашивает
+    # «будет ли разбор», а он не состоится, если отказывает любая половина.
+    guess_ok = bool(guess.get("ok"))
+    heard_ok = bool(heard.get("ok"))
+    parts = []
     if heard.get("message"):
-        parts.append("Распознавание: " + str(heard["message"]).strip())
-    return {"ok": bool(guess.get("ok")), "provider": guess.get("provider", ""),
+        parts.append(("Распознавание работает: " if heard_ok else "Распознавание не работает: ")
+                     + str(heard["message"]).strip())
+    parts.append(str(guess.get("message") or "").strip())
+    return {"ok": guess_ok and heard_ok, "llm_ok": guess_ok, "asr_ok": heard_ok,
+            "provider": guess.get("provider", ""),
             "model": guess.get("model", ""), "asr": heard,
             "message": " ".join(p for p in parts if p)}
+
+
+def asr_refusal(runtime: Any) -> str:
+    """Причина отказа распознавания или пустая строка. Беззвучная: только для тех служб,
+
+    у которых проверка ключа не требует звука (Speechmatics, Яндекс, Сбер). Остальные молчат:
+    «не знаем» лучше выдуманного «работает».
+    """
+    try:
+        heard = _probe_asr(_live(runtime, "asr"))
+    except Exception:  # noqa: BLE001 — проверка не должна ломать ответ /health
+        return ""
+    if heard.get("ok") is False:
+        return str(heard.get("message") or "").strip()
+    return ""
