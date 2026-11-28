@@ -23,7 +23,7 @@ main{max-width:720px;margin:0 auto;padding:16px}
 button{border:0;border-radius:999px;padding:13px 22px;font-size:15px;cursor:pointer;background:var(--ink);color:#fff}
 button.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
 /* Главное действие в ряду карточки: заметно среди пассивных, но не громче кнопки записи. */
-button.small.primary{background:var(--ink) !important;color:#fff !important;border:0;font-weight:600}
+button[data-main]{background:var(--ink);color:#fff;border:0;font-weight:600}
 button:disabled{opacity:.45;cursor:default}
 .row{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
 label{display:block;font-size:13px;color:var(--muted);margin-bottom:8px}
@@ -69,6 +69,8 @@ ul.sum li{margin-bottom:8px}
   .conn .tools button{flex:0 1 auto;padding:8px 12px;min-height:32px}
 }
 #digestTools{gap:8px;flex-wrap:wrap}#digestTools>button.danger{color:#b3261e;border-color:#e6b8b4}#digestTools>*{flex:0 1 auto;white-space:nowrap;min-height:32px;height:32px;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;font-weight:400;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:none;color:var(--ink);font-size:12px}
+/* Главное действие в карточке: ряд красит всех детей одинаково, поэтому выделяем отдельно. */
+#digestTools>button[data-main],#digestTools>button[data-main]:hover{flex:0 1 auto;white-space:nowrap;min-height:32px;height:32px;display:inline-flex;align-items:center;justify-content:center;font-weight:600;padding:6px 12px;border:1px solid var(--ink);border-radius:8px;background:var(--ink);color:#fff;font-size:12px;cursor:pointer}
 button.small{padding:6px 10px;font-size:12px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center}
 button.danger{background:transparent;color:#b3261e;border:1px solid #e6b8b4}
 .connform{display:grid;gap:8px;margin-top:10px;padding:10px 12px;border:1px dashed var(--line);border-radius:10px}
@@ -88,7 +90,7 @@ html,body,#digest,#playBox,#transcriptBox,#convs{overflow-anchor:none;-ms-overfl
 <div class="row"><button id="start">Слушаю</button><button id="pause" class="ghost" disabled>Пауза</button><button id="stop" class="ghost" disabled>Стоп</button><button id="analyze" class="ghost" disabled>Разобрать</button></div></div>
 <div class="card" id="digest" style="display:none"><h2 id="digestTitle">Запись</h2>
 <div class="row" style="margin-top:0" id="digestTools">
-  <button id="digestRun" class="small primary" style="display:none">Расшифровать</button>
+  <button id="digestRun" class="small" data-main="1" style="display:none">Расшифровать</button>
   <button id="digestTranscript" class="ghost small" style="padding:6px 10px;border:1px solid var(--line);border-radius:8px;color:var(--ink);font-size:12px;min-height:32px;display:inline-flex;align-items:center">Показать исходный текст</button>
   <a id="digestDownload" class="ghost small" href="#" style="padding:6px 10px;border:1px solid var(--line);border-radius:8px;text-decoration:none;color:var(--ink);font-size:12px;min-height:32px;display:inline-flex;align-items:center">Скачать TXT</a>
   <button id="digestClose" class="ghost small">Закрыть</button>
@@ -306,7 +308,11 @@ function drawConvs(d){
     row.appendChild(body);
     const tools=document.createElement('div');tools.className='tools';
     // Открывается любой разговор: у разобранного — разбор, у остальных — звук и текст-статус.
-    const open=document.createElement('button');open.className='small';open.textContent='Открыть';open.dataset.sid=c.session_id;open.onclick=()=>openConv(open.dataset.sid);tools.appendChild(open);
+    const openBtn=document.createElement('button');openBtn.className='small';openBtn.dataset.sid=c.session_id;
+    // Пока идёт разбор этой записи, строка говорит об этом сама: иначе работа не видна ни в одной кнопке.
+    openBtn.textContent=RUNNING.has(c.session_id)?'Расшифровываю…':'Открыть';
+    if(RUNNING.has(c.session_id))openBtn.disabled=true;
+    openBtn.onclick=()=>openConv(openBtn.dataset.sid);tools.appendChild(openBtn);
     if(c.has_audio){const an=document.createElement('button');an.className='ghost small';an.textContent=c.ready?'Разобрать заново':'Разобрать';an.dataset.sid=c.session_id;an.onclick=()=>analyzeConv(an.dataset.sid);tools.appendChild(an)}
     // Вся строка кликабельна, кроме кнопок: на телефоне попасть в «Открыть» сложнее, чем в строку.
     row.classList.add('clickable');
@@ -351,9 +357,8 @@ async function openConv(id){
   const runBtn=el('digestRun');
   const canRun=c.has_audio===true;
   el('digestRun').dataset.sid=id;
-  // Класс главного действия ставим здесь: кнопка одна на все состояния, и вид у неё один.
-  el('digestRun').className='small primary';
-  el('digestRun').textContent=withText?'Расшифровать заново':'Расшифровать';
+  // Метка главного действия не зависит от класса: её не стирают ни сброс вида, ни соседние правила.
+  el('digestRun').textContent=transcribed(id)?'Расшифровать заново':'Расшифровать';
   canRun?show(el('digestRun')):hide(el('digestRun'));
   el('digestRun').disabled=false;
   el('digestDownload').href=server()+'/api/v1/sessions/'+id+'/transcript?format=txt&token='+encodeURIComponent(token());
@@ -396,10 +401,14 @@ async function analyzeConv(id){
   // Кнопка в карточке — тоже про эту запись: человек видит, что работа пошла, и не жмёт её снова.
   const runBtn=el('digestRun');
   const busy=()=>runBtn&&runBtn.dataset.sid===id;
-  const label=(c)=>hasText(id)?'Расшифровать заново':'Расшифровать';
+  const label=()=>transcribed(id)?'Расшифровать заново':'Расшифровать';
   const done=()=>{RUNNING.delete(id);if(busy()){runBtn.disabled=false;runBtn.textContent=label()}};
   if(busy()){runBtn.disabled=true;runBtn.textContent='Расшифровываю…'}
   convsMsg('Разбираю разговор…',false);
+  // Кнопка этой записи в журнале тоже про работу: иначе нажатие выглядит как ничто.
+  const rowBtn=()=>[...document.querySelectorAll('#convs .conn button')].find(b=>b.dataset.sid===id&&b.textContent.trim()!=='Открыть'&&/^(Разобрать|Расшифровать|Разбираю)/.test(b.textContent.trim()));
+  const rowBusy=(on)=>{const b=rowBtn();if(!b)return;if(on){b.dataset.old=b.textContent;b.textContent='Расшифровываю…';b.disabled=true}else{b.textContent=b.dataset.old||'Разобрать заново';delete b.dataset.old;b.disabled=false}};
+  rowBusy(true);
   // Отметка держится отдельным переключателем: openConv при перерисовке не должен её стирать.
   if(shown===id){RUNNOTE=id;note('Разбираю: распознаю речь и собираю выжимку. Это может занять время — запись на месте.');}
   try{
@@ -407,7 +416,7 @@ async function analyzeConv(id){
     const d=await r.json();
     if(!r.ok){
       if(RUNNOTE===id)RUNNOTE='';
-      done();
+      done();rowBusy(false);
       const why='Разбор не удался: '+(d.message||d.error||('код '+r.status));
       convsMsg(why,true);
       // Подробность сервера («ключ не принят», «не подключён тариф») и есть ответ на вопрос «почему».
@@ -416,12 +425,12 @@ async function analyzeConv(id){
     }
     convsMsg('Разбор готов.',false);
     if(RUNNOTE===id)RUNNOTE='';
-    done();
+    done();rowBusy(false);
     await loadConvs();await openConv(id);
   }catch(e){
     // Обрыв сети: без этого кнопка навсегда осталась бы «Расшифровываю…», и повторить было бы нечем.
     if(RUNNOTE===id)RUNNOTE='';
-    done();
+    done();rowBusy(false);
     convsMsg('Связь прервалась при разборе: '+e.message,true);
     if(shown===id)note('Связь прервалась при разборе: '+e.message+'. Запись цела — нажмите «Расшифровать» ещё раз.',true);
   }
@@ -521,6 +530,12 @@ const el=id=>document.getElementById(id);
 // ниже. Локальные копии перекрывались и падали («hasText is not a function»), причём молча —
 // секции разбора просто оставались пустыми.
 function hasText(id){const c=CONVS.find(x=>x.session_id===id);return !!(c&&c.has_transcript)}
+// Расшифровка уже есть, если её видно в карточке сейчас или она записана в списке разговоров.
+function transcribed(id){
+  const text=el('transcriptText');
+  if(text&&text.dataset.sid===id&&(text.textContent||'').trim())return true;
+  return hasText(id);
+}
 function note(text){const n=el('digestNote');if(!text){hide(n);n.textContent='';return}n.textContent=text;show(n)}
 const KINDNAME={llm:'понимание',asr:'речь'};
 // Список подключений: одна строка на то, что человек настроил. Пометка «работает» — по серверу,
