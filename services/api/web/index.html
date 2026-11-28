@@ -22,6 +22,8 @@ main{max-width:720px;margin:0 auto;padding:16px}
 .timer{font-variant-numeric:tabular-nums;font-size:26px;font-weight:600}
 button{border:0;border-radius:999px;padding:13px 22px;font-size:15px;cursor:pointer;background:var(--ink);color:#fff}
 button.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
+/* Главное действие в ряду карточки: заметно среди пассивных, но не громче кнопки записи. */
+button.small.primary{background:var(--ink) !important;color:#fff !important;border:0;font-weight:600}
 button:disabled{opacity:.45;cursor:default}
 .row{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
 label{display:block;font-size:13px;color:var(--muted);margin-bottom:8px}
@@ -86,9 +88,9 @@ html,body,#digest,#playBox,#transcriptBox,#convs{overflow-anchor:none;-ms-overfl
 <div class="row"><button id="start">Слушаю</button><button id="pause" class="ghost" disabled>Пауза</button><button id="stop" class="ghost" disabled>Стоп</button><button id="analyze" class="ghost" disabled>Разобрать</button></div></div>
 <div class="card" id="digest" style="display:none"><h2 id="digestTitle">Запись</h2>
 <div class="row" style="margin-top:0" id="digestTools">
+  <button id="digestRun" class="small primary" style="display:none">Расшифровать</button>
   <button id="digestTranscript" class="ghost small" style="padding:6px 10px;border:1px solid var(--line);border-radius:8px;color:var(--ink);font-size:12px;min-height:32px;display:inline-flex;align-items:center">Показать исходный текст</button>
   <a id="digestDownload" class="ghost small" href="#" style="padding:6px 10px;border:1px solid var(--line);border-radius:8px;text-decoration:none;color:var(--ink);font-size:12px;min-height:32px;display:inline-flex;align-items:center">Скачать TXT</a>
-  <button id="digestRun" class="small" style="display:none">Расшифровать</button>
   <button id="digestClose" class="ghost small">Закрыть</button>
   <button id="digestDelete" class="danger small">Удалить запись</button>
 </div>
@@ -327,7 +329,7 @@ async function openConv(id){
   el('digestTitle').textContent=clean(c.title)||'Разговор '+id.slice(0,6);
   el('digestWhen').textContent=[fmtWhen(c.started),c.duration_s?fmtDur(c.duration_s):'',c.has_audio?'звук сохранён':'звук не сохранился','запись: '+id.slice(0,8)].filter(Boolean).join(' · ');
   hide(el('transcriptBox'));
-  note('');
+  note(RUNNOTE===id?'Разбираю: распознаю речь и собираю выжимку. Это может занять время — запись на месте.':'');
   ['summary','items','questions'].forEach(k=>el(k).innerHTML='');
   // Звук — первым делом и всегда, если он есть: прослушать запись можно и до разбора.
   const box=el('playBox'),audio=el('digestAudio');
@@ -349,7 +351,9 @@ async function openConv(id){
   const runBtn=el('digestRun');
   const canRun=c.has_audio===true;
   el('digestRun').dataset.sid=id;
-  el('digestRun').textContent=c.ready?'Расшифровать заново':'Расшифровать';
+  // Класс главного действия ставим здесь: кнопка одна на все состояния, и вид у неё один.
+  el('digestRun').className='small primary';
+  el('digestRun').textContent=withText?'Расшифровать заново':'Расшифровать';
   canRun?show(el('digestRun')):hide(el('digestRun'));
   el('digestRun').disabled=false;
   el('digestDownload').href=server()+'/api/v1/sessions/'+id+'/transcript?format=txt&token='+encodeURIComponent(token());
@@ -384,20 +388,25 @@ function markRow(id){
 }
 // Записи, разбор которых уже идёт: второй запрос по той же записи стоил бы денег дважды.
 const RUNNING=new Set();
+// Запись, о которой сейчас сказано «Разбираю»: карточка перерисовывается, а сообщение остаётся.
+let RUNNOTE='';
 async function analyzeConv(id){
   if(RUNNING.has(id))return;
   RUNNING.add(id);
   // Кнопка в карточке — тоже про эту запись: человек видит, что работа пошла, и не жмёт её снова.
   const runBtn=el('digestRun');
   const busy=()=>runBtn&&runBtn.dataset.sid===id;
-  const done=()=>{RUNNING.delete(id);if(busy()){runBtn.disabled=false;runBtn.textContent='Расшифровать'}};
+  const label=(c)=>hasText(id)?'Расшифровать заново':'Расшифровать';
+  const done=()=>{RUNNING.delete(id);if(busy()){runBtn.disabled=false;runBtn.textContent=label()}};
   if(busy()){runBtn.disabled=true;runBtn.textContent='Расшифровываю…'}
   convsMsg('Разбираю разговор…',false);
-  if(shown===id)note('Разбираю: распознаю речь и собираю выжимку. Это может занять время — запись на месте.');
+  // Отметка держится отдельным переключателем: openConv при перерисовке не должен её стирать.
+  if(shown===id){RUNNOTE=id;note('Разбираю: распознаю речь и собираю выжимку. Это может занять время — запись на месте.');}
   try{
     const r=await fetch(server()+'/api/v1/sessions/'+id+'/analyze',{method:'POST',headers:headers(),body:'{}'});
     const d=await r.json();
     if(!r.ok){
+      if(RUNNOTE===id)RUNNOTE='';
       done();
       const why='Разбор не удался: '+(d.message||d.error||('код '+r.status));
       convsMsg(why,true);
@@ -406,10 +415,12 @@ async function analyzeConv(id){
       return;
     }
     convsMsg('Разбор готов.',false);
+    if(RUNNOTE===id)RUNNOTE='';
     done();
     await loadConvs();await openConv(id);
   }catch(e){
     // Обрыв сети: без этого кнопка навсегда осталась бы «Расшифровываю…», и повторить было бы нечем.
+    if(RUNNOTE===id)RUNNOTE='';
     done();
     convsMsg('Связь прервалась при разборе: '+e.message,true);
     if(shown===id)note('Связь прервалась при разборе: '+e.message+'. Запись цела — нажмите «Расшифровать» ещё раз.',true);
