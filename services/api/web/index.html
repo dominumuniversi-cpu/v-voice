@@ -313,7 +313,7 @@ function drawConvs(d){
     openBtn.textContent=RUNNING.has(c.session_id)?'Расшифровываю…':'Открыть';
     if(RUNNING.has(c.session_id))openBtn.disabled=true;
     openBtn.onclick=()=>openConv(openBtn.dataset.sid);tools.appendChild(openBtn);
-    if(c.has_audio){const an=document.createElement('button');an.className='ghost small';an.textContent=c.ready?'Разобрать заново':'Разобрать';an.dataset.sid=c.session_id;an.onclick=()=>analyzeConv(an.dataset.sid);tools.appendChild(an)}
+    if(c.has_audio){const an=document.createElement('button');an.className='ghost small';an.textContent=transcribed(c.session_id)?'Расшифровать заново':'Расшифровать';an.dataset.sid=c.session_id;an.onclick=()=>analyzeConv(an.dataset.sid);tools.appendChild(an)}
     // Вся строка кликабельна, кроме кнопок: на телефоне попасть в «Открыть» сложнее, чем в строку.
     row.classList.add('clickable');
     row.addEventListener('click',e=>{if(e.target.closest('.tools'))return;openConv(c.session_id)});
@@ -406,9 +406,8 @@ async function analyzeConv(id){
   if(busy()){runBtn.disabled=true;runBtn.textContent='Расшифровываю…'}
   convsMsg('Разбираю разговор…',false);
   // Кнопка этой записи в журнале тоже про работу: иначе нажатие выглядит как ничто.
-  const rowBtn=()=>[...document.querySelectorAll('#convs .conn button')].find(b=>b.dataset.sid===id&&b.textContent.trim()!=='Открыть'&&/^(Разобрать|Расшифровать|Разбираю)/.test(b.textContent.trim()));
-  const rowBusy=(on)=>{const b=rowBtn();if(!b)return;if(on){b.textContent='Расшифровываю…';b.disabled=true}else{b.textContent=wasReady?'Разобрать заново':'Разобрать';b.disabled=false}};
-  const wasReady=!!(CONVS.find(x=>x.session_id===id)||{}).ready;
+  const rowBtn=()=>[...document.querySelectorAll('#convs .conn button')].find(b=>b.dataset.sid===id&&b.textContent.trim()!=='Открыть'&&/^(Расшифровать|Расшифровываю)/.test(b.textContent.trim()));
+  const rowBusy=(on)=>{const b=rowBtn();if(!b)return;if(on){b.textContent='Расшифровываю…';b.disabled=true}else{b.textContent=transcribed(id)?'Расшифровать заново':'Расшифровать';b.disabled=false}};
   rowBusy(true);
   // Отметка держится отдельным переключателем: openConv при перерисовке не должен её стирать.
   if(shown===id){RUNNOTE=id;note('Разбираю: распознаю речь и собираю выжимку. Это может занять время — запись на месте.');}
@@ -493,7 +492,6 @@ el('digestRun').onclick=()=>{const id=el('digestRun').dataset.sid;
   if(!id){note('Эта запись не выбрана: откройте её в журнале и нажмите «Расшифровать».',true);return}
   // Клик по кнопке не должен уводить человека с места: прокрутку держим сами.
   holdScroll(()=>analyzeConv(id))};
-el('digestTranscript').onclick=()=>{if(!hasText(shown)){note('Расшифровки у этой записи нет: распознавание не дало ни одной реплики. Можно послушать звук или разобрать заново.');return}showTranscript(shown)};
 }
 
 const NAMES={speechmatics:'Speechmatics',deepgram:'Deepgram',assemblyai:'AssemblyAI',
