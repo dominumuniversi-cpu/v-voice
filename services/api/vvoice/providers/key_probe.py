@@ -11,7 +11,13 @@ from __future__ import annotations
 import io
 import wave
 
+from .cloud_asr import CloudError
 from .http_json import call
+
+
+def _why(exc: BaseException) -> str:
+    """Причина отказа одной строкой: у облачной ошибки она в первом аргументе."""
+    return str(exc.args[0] if exc.args else exc)[:300]
 
 
 def _snippet() -> bytes:
@@ -33,8 +39,8 @@ def yandex_key(api_key: str, base_url: str = '') -> tuple[bool, str]:
         call('POST', base_url or YandexAsr.base_url, yandex_body(_snippet()),
              {'Authorization': 'Api-Key ' + api_key}, timeout=60)
         return True, 'ключ принят, служба ответила'
-    except Exception as exc:  # noqa: BLE001 — отказ службы не должен ронять проверку
-        text = str(exc)
+    except CloudError as exc:
+        text = _why(exc)
         if 'текст' in text or 'нет речи' in text:
             # Ответ по существу получен: ключ принят, просто тишину распознавать нечего.
             return True, 'ключ принят, служба ответила'
@@ -48,5 +54,7 @@ def sber_key(api_key: str) -> tuple[bool, str]:
     try:
         SberAsr(api_key=api_key).token()
         return True, 'ключ принят, служба выдала токен'
-    except Exception as exc:  # noqa: BLE001
-        return False, str(exc)[:300]
+    except CloudError as exc:
+        # Служба ответила отказом — это про ключ. Всё остальное (обрыв, таймаут) — про связь:
+        # его сюда не пускаем, пусть уходит наверх как «проверка не состоялась».
+        return False, _why(exc)

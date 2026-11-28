@@ -12,9 +12,13 @@ from __future__ import annotations
 
 from typing import Any
 
+from .providers.cloud_asr import CloudError
+from .providers.key_probe import sber_key, yandex_key
+
 # Просим ровно один ключ JSON: проверяем и связь, и способность модели держать формат.
 _PROBE_SYSTEM = 'Ты проверка связи. Ответь только JSON: {"ok": true}'
 _PROBE_USER = 'Ответь JSON.'
+
 
 def _live(runtime: Any, kind: str) -> Any:
     """Связка из списка подключений, если она есть: она и работает. Иначе — файл настроек.
@@ -32,6 +36,9 @@ def _live(runtime: Any, kind: str) -> Any:
               "asr": dict(asr_provider=provider, asr_key=conn.key or "",
                          asr_model=conn.model or "")}[kind]
     return _Overridden(runtime, fields)
+
+from .providers.cloud_asr import CloudError
+from .providers.key_probe import sber_key, yandex_key
 
 
 class _Overridden:
@@ -137,21 +144,28 @@ def _probe_asr(runtime: Any) -> dict[str, Any]:
                 "message": "своя модель работает на этом же сервере, ключ ей не нужен."}
     if not chosen["key"]:
         return {"ok": False, "provider": provider, "message": "ключ не вписан."}
-    if provider in ("yandex", "sber"):
-        # У этих служб проверка есть: Яндекс принимает крошечный звук, Сбер выдаёт токен по ключу.
-        from .providers import key_probe
+    try:
+        if provider in ("yandex", "sber"):
+            # У этих служб проверка есть: Яндекс принимает крошечный звук, Сбер выдаёт токен по ключу.
+            if provider == "yandex":
+                ok, why = yandex_key(chosen["key"], chosen.get("base_url") or "")
+            else:
+                ok, why = sber_key(chosen["key"])
+            return {"ok": ok, "provider": provider, "message": why + "."}
+        if provider == "speechmatics":
+            ok, why = check_key(connect_websocket, chosen["key"])
+            return {"ok": ok, "provider": provider, "message": why + "."}
+    except (OSError, TimeoutError) as exc:
+        # Не дозвонились — это не «ключ плохой»: иначе человек пойдёт менять рабочий ключ из-за сети.
+        # Отказ самой службы приходит не исключением, а парой (False, причина), и уходит как ответ.
+        return {"ok": True, "unknown": True, "provider": provider,
+                "message": "проверка не состоялась, до службы не достучались: " + _sane(str(exc)) + "."}
+    # Не «отказ», а «не проверяли»: у службы нет беззвучного пробного вызова. Настоящая проверка
+    # случится на первой записи, и притворяться, что ключ сломан, мы не будем.
+    return {"ok": True, "unknown": True, "provider": provider,
+            "message": "ключ беззвучно не проверяется: у этой службы нет пробного вызова без звука. "
+                       "Нажмите «Расшифровать» — короткая запись сразу покажет, работает ли ключ."}
 
-        if provider == "yandex":
-            ok, why = key_probe.yandex_key(chosen["key"], chosen.get("base_url") or "")
-        else:
-            ok, why = key_probe.sber_key(chosen["key"])
-        return {"ok": ok, "provider": provider, "message": why + "."}
-    if provider == "speechmatics":
-        ok, why = check_key(connect_websocket, chosen["key"])
-        return {"ok": ok, "provider": provider, "message": why + "."}
-    return {"ok": False, "provider": provider,
-            "message": "проверить заранее можно у Speechmatics, Яндекса и Сбера: у остальных облачных сервисов "
-                       "нет пробного вызова без звука. Короткая запись покажет, работает ли ключ."}
 
 def check_models(runtime: Any) -> dict[str, Any]:
     """Живой диагноз: 200 с ok=true только если модель действительно ответила.
@@ -164,7 +178,8 @@ def check_models(runtime: Any) -> dict[str, Any]:
     # Вывод о работе сервиса — это ДВА ответа: понимание и распознавание. Человек спрашивает
     # «будет ли разбор», а он не состоится, если отказывает любая половина.
     guess_ok = bool(guess.get("ok"))
-    heard_ok = bool(heard.get("ok"))
+    # Служба, ключ которой нельзя проверить без звука, — не «отказала», а «не проверена».
+    heard_ok = False if heard.get("ok") is False and not heard.get("unknown") else True
     parts = []
     if heard.get("message"):
         parts.append(("Распознавание работает: " if heard_ok else "Распознавание не работает: ")
@@ -187,5 +202,15 @@ def asr_refusal(runtime: Any) -> str:
     except Exception:  # noqa: BLE001 — проверка не должна ломать ответ /health
         return ""
     if heard.get("ok") is False:
-        return str(heard.get("message") or "").strip()
+        return "" if heard.get("unknown") else str(heard.get("message") or "").strip()
     return ""
+
+
+def _sane(text: str) -> str:
+    """Строка отказа без адресов и ключей: только суть, до двухсот знаков."""
+    cleaned = ' '.join(str(text).split())[:200]
+    for marker in ("Api-Key ", "Bearer ", "Basic "):
+        while marker in cleaned:
+            start = cleaned.index(marker)
+            cleaned = cleaned[:start] + marker + "<скрыто>"
+    return cleaned

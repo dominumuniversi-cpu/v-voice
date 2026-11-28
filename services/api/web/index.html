@@ -88,6 +88,7 @@ html,body,#digest,#playBox,#transcriptBox,#convs{overflow-anchor:none;-ms-overfl
 <div class="row" style="margin-top:0" id="digestTools">
   <button id="digestTranscript" class="ghost small" style="padding:6px 10px;border:1px solid var(--line);border-radius:8px;color:var(--ink);font-size:12px;min-height:32px;display:inline-flex;align-items:center">Показать исходный текст</button>
   <a id="digestDownload" class="ghost small" href="#" style="padding:6px 10px;border:1px solid var(--line);border-radius:8px;text-decoration:none;color:var(--ink);font-size:12px;min-height:32px;display:inline-flex;align-items:center">Скачать TXT</a>
+  <button id="digestRun" class="small" style="display:none">Расшифровать</button>
   <button id="digestClose" class="ghost small">Закрыть</button>
   <button id="digestDelete" class="danger small">Удалить запись</button>
 </div>
@@ -340,11 +341,17 @@ async function openConv(id){
   const withText=c.has_transcript===undefined?!!(c.digest&&c.digest.transcript):c.has_transcript===true;
   // Скачивать нечего, а посмотреть — можно: у записи без реплик остаётся кнопка с честной подсказкой.
   ['trSrt','trJson','digestDownload'].forEach(k=>{withText?show(el(k)):hide(el(k))});
-  // У записи без реплик кнопка не может ничего показать: подпись сразу говорит, что там, а не
-  // зовёт нажимать впустую.
   const textBtn=el('digestTranscript');
-  textBtn.textContent=withText?'Показать исходный текст':'Расшифровки нет';
-  show(textBtn);
+  textBtn.textContent='Показать исходный текст';
+  // Раньше у записи без текста здесь висела серая подпись «Расшифровки нет» — на вид кнопка,
+  // на деле тупик. Теперь текст показываем только когда он есть, а рядом стоит действие.
+  withText?show(textBtn):hide(textBtn);
+  const runBtn=el('digestRun');
+  const canRun=c.has_audio===true;
+  el('digestRun').dataset.sid=id;
+  el('digestRun').textContent=c.ready?'Расшифровать заново':'Расшифровать';
+  canRun?show(el('digestRun')):hide(el('digestRun'));
+  el('digestRun').disabled=false;
   el('digestDownload').href=server()+'/api/v1/sessions/'+id+'/transcript?format=txt&token='+encodeURIComponent(token());
   el('trSrt').href=server()+'/api/v1/sessions/'+id+'/transcript?format=srt&token='+encodeURIComponent(token());
   el('trJson').href=server()+'/api/v1/sessions/'+id+'/transcript?format=json&token='+encodeURIComponent(token());
@@ -375,21 +382,38 @@ async function openConv(id){
 function markRow(id){
   document.querySelectorAll('#convs .conn').forEach(r=>r.classList.toggle('on',r.dataset.sid===id));
 }
+// Записи, разбор которых уже идёт: второй запрос по той же записи стоил бы денег дважды.
+const RUNNING=new Set();
 async function analyzeConv(id){
+  if(RUNNING.has(id))return;
+  RUNNING.add(id);
+  // Кнопка в карточке — тоже про эту запись: человек видит, что работа пошла, и не жмёт её снова.
+  const runBtn=el('digestRun');
+  const busy=()=>runBtn&&runBtn.dataset.sid===id;
+  const done=()=>{RUNNING.delete(id);if(busy()){runBtn.disabled=false;runBtn.textContent='Расшифровать'}};
+  if(busy()){runBtn.disabled=true;runBtn.textContent='Расшифровываю…'}
   convsMsg('Разбираю разговор…',false);
   if(shown===id)note('Разбираю: распознаю речь и собираю выжимку. Это может занять время — запись на месте.');
   try{
     const r=await fetch(server()+'/api/v1/sessions/'+id+'/analyze',{method:'POST',headers:headers(),body:'{}'});
     const d=await r.json();
     if(!r.ok){
+      done();
       const why='Разбор не удался: '+(d.message||d.error||('код '+r.status));
       convsMsg(why,true);
-      if(shown===id)note(why+' Запись цела — можно попробовать ещё раз.');
+      // Подробность сервера («ключ не принят», «не подключён тариф») и есть ответ на вопрос «почему».
+      if(shown===id)note(why.replace(/[.\s]+$/,'')+'.'+(d.detail?' Причина: '+String(d.detail).replace(/[.\s]+$/,'')+'.':'')+' Запись цела — можно попробовать ещё раз.');
       return;
     }
     convsMsg('Разбор готов.',false);
-    await loadConvs();openConv(id);
-  }catch(e){convsMsg('Связь прервалась при разборе: '+e.message,true)}
+    done();
+    await loadConvs();await openConv(id);
+  }catch(e){
+    // Обрыв сети: без этого кнопка навсегда осталась бы «Расшифровываю…», и повторить было бы нечем.
+    done();
+    convsMsg('Связь прервалась при разборе: '+e.message,true);
+    if(shown===id)note('Связь прервалась при разборе: '+e.message+'. Запись цела — нажмите «Расшифровать» ещё раз.',true);
+  }
 }
 async function showTranscript(id,opts){
   const box=el('transcriptBox'),text=el('transcriptText');
@@ -444,6 +468,10 @@ el('digestClose').onclick=closeCard;
 el('digestDelete').onclick=()=>deleteConv(shown);
 // Настройки провайдеров спрятаны под кнопкой: его дело — записывать и читать, а не настраивать.
 el('setupToggle').onclick=()=>{const s=el('setup');const open=s.hidden;s.hidden=!open;el('setupToggle').textContent=open?'Скрыть настройку':'Настроить провайдеров'};
+el('digestRun').onclick=()=>{const id=el('digestRun').dataset.sid;
+  if(!id){note('Эта запись не выбрана: откройте её в журнале и нажмите «Расшифровать».',true);return}
+  // Клик по кнопке не должен уводить человека с места: прокрутку держим сами.
+  holdScroll(()=>analyzeConv(id))};
 el('digestTranscript').onclick=()=>{if(!hasText(shown)){note('Расшифровки у этой записи нет: распознавание не дало ни одной реплики. Можно послушать звук или разобрать заново.');return}showTranscript(shown)};
 }
 

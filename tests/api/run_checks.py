@@ -1,4 +1,4 @@
-"""test_evidence.py без pytest — прогон на чистом Python.
+﻿"""test_evidence.py без pytest — прогон на чистом Python.
 
 Импортирует ровно те же функции валидатора, что и pytest-файл, и проверяет те же утверждения,
 чтобы поведение было проверено уже сейчас. Запуск: python tests/api/run_checks.py
@@ -1095,6 +1095,55 @@ check('check_key_confirms_session', _ok_key[0] is True and _ok_sock.closed, _ok_
 _bad_sock = _FakeSock(['{"message": "Error", "type": "not_authorised"}'])
 _bad_key = _sm_check(lambda url, headers: _bad_sock, 'jwt-test')
 check('check_key_explains_refusal', _bad_key[0] is False and 'ключ' in _bad_key[1], _bad_key)
+
+# Вывод проверки связи: «не проверяли» — не то же самое, что «сломано», и наоборот.
+# Раньше служба без беззвучной проверки объявлялась нерабочей, а отказ Сбера ронял весь ответ.
+from vvoice import models_check as _mc
+
+
+class _Runtime:
+    """Настройки для /models/check: только провайдер и ключ, как их читает проверка."""
+
+    def __init__(self, asr):
+        self._asr = asr
+
+    def asr(self):
+        return dict(self._asr)
+
+    def llm(self):
+        return {'provider': 'fake', 'key': '', 'model': ''}
+
+
+_unknown = _mc._probe_asr(_Runtime({'provider': 'deepgram', 'key': 'dg-test'}))
+check('unchecked_service_is_not_broken',
+      _unknown.get('ok') is True and _unknown.get('unknown') is True, _unknown)
+
+_saved_sber = _mc.sber_key
+
+
+def _sber_key_refuses(key):
+    """Что вернёт проверка ключа, если служба отказала: отказ как ответ, а не исключение."""
+    return False, 'служба не приняла запрос: scope from db not fully includes consumed scope'
+
+
+def _sber_key_dropped(key):
+    """Что будет при обрыве связи: проверка не состоялась, и это не отказ ключа."""
+    raise TimeoutError('до службы не достучались')
+
+
+_mc.sber_key = _sber_key_refuses
+_guarded = _mc._probe_asr(_Runtime({'provider': 'sber', 'key': 'test'}))
+_refusal_health = _mc.asr_refusal(_Runtime({'provider': 'sber', 'key': 'test'}))
+_mc.sber_key = _sber_key_dropped
+_dropped = _mc._probe_asr(_Runtime({'provider': 'sber', 'key': 'test'}))
+_mc.sber_key = _saved_sber
+check('sber_refusal_is_an_answer',
+      _guarded.get('ok') is False and 'scope' in str(_guarded.get('message')), _guarded)
+# Настоящий отказ обязан дойти до /health: молчание там — это зелёное «готово» при поломке.
+check('refusal_reaches_health', 'scope' in _refusal_health, _refusal_health)
+# Обрыв связи — не отказ ключа: человек не должен менять рабочий ключ из-за сети.
+check('network_drop_is_not_a_refusal',
+      _dropped.get('ok') is True and _dropped.get('unknown') is True, _dropped)
 # Проверка связи говорит и про понимание, и про распознавание.
 from vvoice.models_check import check_models as _check_models
 from vvoice.connections import BUILTIN_CONNECTIONS as _BUILTIN, Connection as _Conn, ConnectionList as _CL
