@@ -30,7 +30,8 @@ POLL_LIMIT_S = 900.0
 class CloudError(RuntimeError):
     """Отказ облака с кодом. Отличаем свой отказ от чужого: по коду экран выбирает слова."""
 
-    def __init__(self, code: int, message: str) -> None:
+    def __init__(self, message: str, code: int = 0) -> None:
+        # Сообщение первым аргументом: тогда отказ можно поднять одной строкой, а код — уточнить.
         super().__init__(message)
         self.code = code
 

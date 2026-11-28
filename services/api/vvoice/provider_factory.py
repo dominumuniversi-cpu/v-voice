@@ -17,7 +17,8 @@ from .providers.fake_asr import FakeAsr
 
 # Провайдеры, для которых есть настоящая реализация в коде. Остальные — настройка есть,
 # реализации нет: сюда добавлять только после того, как она написана и проверена.
-IMPLEMENTED_ASR = ('fake', 'speechmatics', 'whisper', 'deepgram', 'assemblyai', 'openai_asr', 'gladia')
+IMPLEMENTED_ASR = ('fake', 'speechmatics', 'whisper', 'deepgram', 'assemblyai', 'openai_asr', 'gladia',
+                   'yandex', 'sber')
 
 
 def make_asr_factory(settings: Settings) -> Callable[[str], Any] | None:
@@ -74,6 +75,24 @@ def make_asr_factory(settings: Settings) -> Callable[[str], Any] | None:
             return client
 
         return _make_cloud
+    if provider in ('yandex', 'sber'):
+        # Русскоязычные службы «файлом»: Яндекс берёт ИД ключа, Сбер — ключ авторизации.
+        key = (settings.asr_key or '').strip()
+        if not key:
+            return None
+        base = (settings.asr_base_url or '').strip()
+
+        def _make_talker(path: str) -> Any:
+            from .providers import yandex_sber
+
+            if provider == 'yandex':
+                client = yandex_sber.YandexAsr(api_key=key, base_url=base or '')
+            else:
+                client = yandex_sber.SberAsr(api_key=key)
+            client.transcribe_file(path)
+            return client
+
+        return _make_talker
     if provider == 'whisper':
         # Своё распознавание: ключ не нужен, нужен живой сервис модели рядом. Адрес — VV_ASR_URL.
         import os as _os

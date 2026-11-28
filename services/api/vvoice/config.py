@@ -25,7 +25,8 @@ from typing import Mapping
 # Только то, что действительно собрано в provider_factory. Остальные (gigaam, deepgram, assemblyai) —
 # кандидаты на будущее; держать их здесь значит обещать подключение, которого нет.
 # whisper — своя модель на нашем сервере (services/asr), без ключей и оплаты за минуты.
-ASR_PROVIDERS = ('speechmatics', 'whisper', 'deepgram', 'assemblyai', 'openai_asr', 'gladia', 'fake')
+ASR_PROVIDERS = ('speechmatics', 'whisper', 'deepgram', 'assemblyai', 'openai_asr', 'gladia',
+                   'yandex', 'sber', 'fake')
 LLM_PROVIDERS = ('deepseek', 'anthropic', 'ollama', 'fake')
 
 

@@ -137,11 +137,20 @@ def _probe_asr(runtime: Any) -> dict[str, Any]:
                 "message": "своя модель работает на этом же сервере, ключ ей не нужен."}
     if not chosen["key"]:
         return {"ok": False, "provider": provider, "message": "ключ не вписан."}
+    if provider in ("yandex", "sber"):
+        # У этих служб проверка есть: Яндекс принимает крошечный звук, Сбер выдаёт токен по ключу.
+        from .providers import key_probe
+
+        if provider == "yandex":
+            ok, why = key_probe.yandex_key(chosen["key"], chosen.get("base_url") or "")
+        else:
+            ok, why = key_probe.sber_key(chosen["key"])
+        return {"ok": ok, "provider": provider, "message": why + "."}
     if provider == "speechmatics":
         ok, why = check_key(connect_websocket, chosen["key"])
         return {"ok": ok, "provider": provider, "message": why + "."}
     return {"ok": False, "provider": provider,
-            "message": "проверить заранее можно только у Speechmatics: у остальных облачных сервисов "
+            "message": "проверить заранее можно у Speechmatics, Яндекса и Сбера: у остальных облачных сервисов "
                        "нет пробного вызова без звука. Короткая запись покажет, работает ли ключ."}
 
 def check_models(runtime: Any) -> dict[str, Any]:

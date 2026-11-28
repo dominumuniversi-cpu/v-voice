@@ -579,6 +579,9 @@ async function loadConns(){
     if(!r.ok)throw new Error(d.message||('код '+r.status));
     CONNS={llm:[],asr:[]};INWORK=d.in_work||{};ACTIVE=d.active||{};
     if(d.protocols)PROTOCOLS=d.protocols;
+    // Список заполняем заново: иначе после каждой перезагрузки каждая заготовка появлялась в
+    // выпадающем поле ещё раз (Mistral, Mistral, Mistral…) — на стенде их было по три штуки.
+    Object.keys(PRESETS).forEach(k=>delete PRESETS[k]);
     (d.presets||[]).forEach(p=>{(PRESETS[p.kind]=PRESETS[p.kind]||[]).push(p)});
     (d.items||[]).forEach(c=>{if(CONNS[c.kind])CONNS[c.kind].push(c)});
     draw();fillProtocols();

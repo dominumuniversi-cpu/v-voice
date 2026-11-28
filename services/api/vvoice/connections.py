@@ -36,6 +36,8 @@ PROTOCOLS: dict[str, str] = {
     'assemblyai': 'AssemblyAI (облако)',
     'openai_asr': 'OpenAI Whisper API (облако)',
     'gladia': 'Gladia (облако)',
+    'yandex': 'Yandex SpeechKit (облако)',
+    'sber': 'SaluteSpeech, Сбер (облако)',
     'whisper': 'Своя модель на нашем сервере',
 }
 
@@ -58,6 +60,8 @@ PROTOCOLS_BY_KIND: dict[str, tuple[tuple[str, str], ...]] = {
         ('assemblyai', 'AssemblyAI — бесплатные часы на пробу'),
         ('openai_asr', 'OpenAI Whisper API — платно за минуты'),
         ('gladia', 'Gladia — бесплатные часы на пробу'),
+        ('yandex', 'Yandex SpeechKit — распознавание Яндекса'),
+        ('sber', 'SaluteSpeech — распознавание Сбера'),
     ),
 }
 
@@ -118,6 +122,16 @@ BUILTIN_CONNECTIONS: tuple[dict[str, Any], ...] = (
      'base_url': 'https://api.gladia.io/v2', 'model': 'default',
      'cost': 'платно, есть бесплатные часы на пробу',
      'note': 'Ключ — на app.gladia.io. Много языков, включая русский, и готовые субтитры.'},
+    {'id': 'yandex', 'kind': 'asr', 'protocol': 'yandex', 'title': 'Yandex SpeechKit',
+     'base_url': 'https://stt.api.cloud.yandex.net/speech/v1/stt:recognize', 'model': 'ru-RU',
+     'cost': 'платно, есть пробный грант',
+     'note': 'Ключ — «ИД API-ключа» из Yandex Cloud (консоль → сервисный аккаунт → API-ключ). '
+             'Время одной записи — до мегабайта звука; длиннее сервер ужимает сам.'},
+    {'id': 'sber', 'kind': 'asr', 'protocol': 'sber', 'title': 'SaluteSpeech (Сбер)',
+     'base_url': 'https://smartspeech.sber.ru/rest/v1', 'model': 'general',
+     'cost': 'платно, есть пробный период',
+     'note': 'Ключ авторизации — из кабинета developers.sber.ru → SaluteSpeech → ключ. '
+             'Русский язык родной, длинные записи принимает файлом.'},
 )
 
 
