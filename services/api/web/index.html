@@ -368,7 +368,7 @@ async function openConv(id){
   // Разбора нет — говорим это словами и сразу предлагаем разобрать, не отправляя искать кнопку.
   if(!c.ready){
     note(c.has_audio
-      ? 'Разбора пока нет: запись на месте, звук можно слушать. Нажмите «Разобрать» — текст и выжимка появятся здесь же.'
+      ? 'Разбора пока нет: запись на месте, звук можно слушать. Нажмите «Расшифровать» — текст и выжимка появятся здесь же.'
       : 'У этой записи нет файла звука: вероятно, она пришла с ошибкой загрузки. Разобрать её нечем.');
     return;
   }
@@ -407,7 +407,8 @@ async function analyzeConv(id){
   convsMsg('Разбираю разговор…',false);
   // Кнопка этой записи в журнале тоже про работу: иначе нажатие выглядит как ничто.
   const rowBtn=()=>[...document.querySelectorAll('#convs .conn button')].find(b=>b.dataset.sid===id&&b.textContent.trim()!=='Открыть'&&/^(Разобрать|Расшифровать|Разбираю)/.test(b.textContent.trim()));
-  const rowBusy=(on)=>{const b=rowBtn();if(!b)return;if(on){b.dataset.old=b.textContent;b.textContent='Расшифровываю…';b.disabled=true}else{b.textContent=b.dataset.old||'Разобрать заново';delete b.dataset.old;b.disabled=false}};
+  const rowBusy=(on)=>{const b=rowBtn();if(!b)return;if(on){b.textContent='Расшифровываю…';b.disabled=true}else{b.textContent=wasReady?'Разобрать заново':'Разобрать';b.disabled=false}};
+  const wasReady=!!(CONVS.find(x=>x.session_id===id)||{}).ready;
   rowBusy(true);
   // Отметка держится отдельным переключателем: openConv при перерисовке не должен её стирать.
   if(shown===id){RUNNOTE=id;note('Разбираю: распознаю речь и собираю выжимку. Это может занять время — запись на месте.');}
