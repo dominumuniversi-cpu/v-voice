@@ -533,7 +533,7 @@ function fillProtocols(){
   const sel=el('cfP'),kind=el('cfKind').value;sel.innerHTML='';
   const known=new Set();
   (PRESETS[kind]||[]).forEach(p=>{
-    const o=document.createElement('option');o.value='preset:'+p.id;o.textContent=p.title+(p.cost?' — '+p.cost:'');
+    const o=document.createElement('option');o.value='preset:'+p.id;o.textContent=p.title;
     sel.appendChild(o);known.add(p.protocol);
   });
   ((PROTOCOLS[kind]||[])).forEach(p=>{
@@ -670,13 +670,22 @@ async function checkLive(prefix){
   m.textContent=keep+'Стучусь в обе службы…';m.className='muted';
   try{const r=await fetch(server()+'/api/v1/models/check',{method:'POST',headers:headers(),body:'{}'});
     const d=await r.json();
-    // Понимание и распознавание проверяются порознь: разные ключи и разные службы, и «разбор не идёт»
-    // чаще всего означает именно отказ распознавания — его причину человек должен прочитать здесь.
-    const heard=d.asr&&d.asr.message?(' Распознавание: '+d.asr.message):'';
-    const heardOk=!d.asr||d.asr.ok!==false;
-    m.textContent=keep+(d.ok?('Модель понимания ответила. '+d.message):('Модель не ответила: '+d.message));
-    m.className=(d.ok&&heardOk)?'muted':'text warn';
+    // Порядок важен: сначала вывод о распознавании (чаще всего отказывает именно оно),
+    // потом модель понимания. Техническая подробность службы приходит из shortWhy в конце.
+    const asr=d.asr||{};
+    const shown=[];
+    if(asr.message)shown.push('Распознавание '+(asr.ok?'работает: ':'не работает: ')+shortWhy(asr.message));
+    shown.push(d.ok?'Модель понимания ответила.':'Модель понимания не ответила: '+shortWhy(d.message||''));
+    m.textContent=keep+shown.join(' ');
+    m.className=(d.ok&&asr.ok!==false)?'muted':'text warn';
   }catch(e){m.textContent='Связь прервалась: '+e.message;m.className='text warn'}
+}
+// Ответ службы бывает длинным и с английской строкой: на экране суть, подробность — в конце.
+function shortWhy(text){
+  const parts=String(text||'').split(' Подробность службы: ');
+  const head=parts[0].replace(/[.\s]+$/,'');
+  const tail=parts[1]?parts[1].replace(/[.\s]+$/,''):'';
+  return tail?(head+'. Подробность службы: '+tail+'.'):head+'.';
 }
 // Порядок: сначала адрес и токен, потом запросы. Иначе первый же запрос уходит по пустому адресу.
 // Адрес — полный путь страницы вместе с префиксом стенда (/voice), его срезать нельзя.
