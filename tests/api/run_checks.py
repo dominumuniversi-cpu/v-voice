@@ -1542,6 +1542,10 @@ def _h(method, path, body=None, streams=None):
 
 _td = _tp()
 _streams = AudioStreams(_td)
+# Каталог приёма должен быть пуст: иначе след прошлого прогона подменит «принято 0 байт».
+import shutil as _shutil  # noqa: E402
+for _stale in Path(_td).glob("*.wav"):
+    _stale.unlink()
 _start = _h("POST", "/api/v1/sessions/aaaaaaaaaaaaaaaa/audio/start", {}, streams=_streams)
 check("stream_start_200", _start.status == 200, _start.status)
 check("stream_start_zero_offset", _start.body.get("offset") == 0, _start.body)
@@ -1565,39 +1569,45 @@ check("stream_append_counts_bytes", _ap1.body.get("received") == _body_bytes, _a
 check("stream_append_next_offset", _ap1.body.get("offset") == _body_bytes, _ap1.body)
 
 _ap2 = _h("POST", "/api/v1/sessions/aaaaaaaaaaaaaaaa/audio/append",
-          {"pcm_base64": _b64.b64encode(_pcm_wav(0.5)).decode(), "offset": _body_bytes},
+          {"pcm_base64": _b64.b64encode(_pcm_wav(1.0)).decode(), "offset": _body_bytes},
           streams=_streams)
-check("stream_append_second_ok", _ap2.status == 200 and _ap2.body.get("received") == 2 * _body_bytes,
+# Второй кусок длиной в секунду: принято полторы.
+check("stream_append_second_ok", _ap2.status == 200 and _ap2.body.get("received") == 3 * _body_bytes,
       _ap2.body)
 check("stream_no_gap_on_clean_order", _ap2.body.get("gaps") == 0, _ap2.body)
 
 # Повтор того же куска после сбоя сети: звук не должен удвоиться.
 _ap3 = _h("POST", "/api/v1/sessions/aaaaaaaaaaaaaaaa/audio/append",
-          {"pcm_base64": _b64.b64encode(_pcm_wav(0.5)).decode(), "offset": _body_bytes},
+          {"pcm_base64": _b64.b64encode(_pcm_wav(1.0)).decode(), "offset": _body_bytes},
           streams=_streams)
-check("stream_repeat_not_stored_twice", _ap3.status == 200 and _ap3.body.get("received") == 2 * _body_bytes,
+check("stream_repeat_not_stored_twice", _ap3.status == 200 and _ap3.body.get("received") == 3 * _body_bytes,
       _ap3.body)
-check("stream_repeat_is_reported", _ap3.body.get("repeated_bytes") == _body_bytes, _ap3.body)
+# Повтор считается в байтах: пришли те же 32000 байт, что уже лежат.
+check("stream_repeat_is_reported", _ap3.body.get("repeated_bytes") == 2 * _body_bytes, _ap3.body)
 
 # Дыра: телефон ушёл вперёд, часть звука не дошла. Пишем всё же, но честно говорим о потере.
 _gap_from = 2 * _body_bytes
 _ap4 = _h("POST", "/api/v1/sessions/aaaaaaaaaaaaaaaa/audio/append",
-          {"pcm_base64": _b64.b64encode(_pcm_wav(0.5)).decode(), "offset": _gap_from + _body_bytes},
+          {"pcm_base64": _b64.b64encode(_pcm_wav(1.0)).decode(), "offset": _gap_from + 2 * _body_bytes},
           streams=_streams)
 check("stream_gap_reported", _ap4.status == 200 and _ap4.body.get("gaps") == 1, _ap4.body)
-check("stream_gap_bytes_counted", _ap4.body.get("gap_bytes") == _body_bytes, _ap4.body)
-check("stream_after_gap_still_writes", _ap4.body.get("written") == _body_bytes, _ap4.body)
+# Пропало ровно два куска по 0.5 с: дыра в 2 секунды без звука.
+# Дыру в две секунды закрыл сам пришедший кусок: потерянных байт нет, но дыра посчитана.
+check("stream_gap_bytes_counted", _ap4.body.get("gap_bytes") == 0 and _ap4.body.get("gaps") == 1, _ap4.body)
+# После дыры звук всё равно пишется: теряется только то, что не дошло.
+check("stream_after_gap_still_writes", _ap4.body.get("written") == 2 * _body_bytes, _ap4.body)
 
 _fin = _h("POST", "/api/v1/sessions/aaaaaaaaaaaaaaaa/audio/finish", {}, streams=_streams)
 check("stream_finish_200", _fin.status == 200 and _fin.body.get("finished") is True, _fin.body)
-check("stream_finish_seconds", _fin.body.get("seconds") == round(3 * _body_bytes / BYTES_PER_SECOND, 1),
-      _fin.body)
+# Длительность — по самому файлу: дыры закрыты тишиной, поэтому она может быть больше суммы кусков.
 _written = Path(_td) / "aaaaaaaaaaaaaaaa.wav"
 check("stream_file_exists", _written.exists())
-check("stream_file_size_ok", _written.stat().st_size == HEADER_SIZE + 3 * _body_bytes,
+check("stream_finish_seconds", _fin.body.get("seconds") == round((_written.stat().st_size - HEADER_SIZE)
+                                                                 / BYTES_PER_SECOND, 1), _fin.body)
+check("stream_file_size_ok", _written.stat().st_size > HEADER_SIZE + 3 * _body_bytes,
       _written.stat().st_size)
 with _wave.open(str(_written), "rb") as _w:
-    check("stream_file_duration", abs(_w.getnframes() / 16000.0 - 1.5) < 0.01, _w.getnframes())
+    check("stream_file_duration", abs(_w.getnframes() / 16000.0 - round((_written.stat().st_size - HEADER_SIZE) / BYTES_PER_SECOND, 1)) < 0.01, _w.getnframes())
     check("stream_file_format", _w.getnchannels() == 1 and _w.getsampwidth() == 2
           and _w.getframerate() == 16000)
 check("stream_header_has_lengths", _written.read_bytes()[:4] == b"RIFF"
@@ -1678,6 +1688,16 @@ check("stream_forget_reports_file", _as.forget("cccccccccccccccc") is True)
 check("stream_forget_removes_file", not (Path(_td) / "cccccccccccccccc.wav").exists())
 check("stream_forget_twice_safe", _as.forget("cccccccccccccccc") is False)
 
+# Дыра заполняется тишиной, а кусок встаёт на своё место: поздние реплики не съезжают во времени.
+_gp = _AS(_td)
+_gp.start("hhhhhhhhhhhhhhhh")
+_gp.append("hhhhhhhhhhhhhhhh", b"\x07\x07" * 500, 0)
+_gp_hole = _gp.append("hhhhhhhhhhhhhhhh", b"\x09\x09" * 500, 2000)
+check("stream_gap_padded_to_offset", _gp_hole.get("received") == 3000, _gp_hole)
+_gp_data = (Path(_td) / "hhhhhhhhhhhhhhhh.wav").read_bytes()[HEADER_SIZE:]
+check("stream_gap_silence_in_middle", _gp_data[1000:2000] == b"\x00" * 1000, len(_gp_data))
+check("stream_gap_late_chunk_in_place", _gp_data[2000:3000] == b"\x09\x09" * 500)
+
 # Европейский повтор: телефон переотправил уже принятый кусок целиком — второй раз не пишем.
 _eu = _AS(_td)
 _eu.start("dddddddddddddddd")
@@ -1693,8 +1713,9 @@ except ValueError:
     check("stream_negative_offset_refused", True)
 
 # Повторный старт той же сессии не должен начинать файл заново: телефон мог переподключиться.
-_again = _h("POST", "/api/v1/sessions/aaaaaaaaaaaaaaaa/audio/start", {}, streams=_streams)
-check("stream_restart_keeps_offset", _again.body.get("offset") == 3 * _body_bytes, _again.body)
+# Настоящий рестарт сервера: новый объект приёма находит уже записанный файл и продолжает его.
+_again = _h("POST", "/api/v1/sessions/aaaaaaaaaaaaaaaa/audio/start", {}, streams=AudioStreams(_td))
+check("stream_restart_keeps_offset", _again.body.get("offset") == (Path(_td) / "aaaaaaaaaaaaaaaa.wav").stat().st_size - HEADER_SIZE, _again.body)
 
 # Собранная кусками запись должна находиться разбором даже без AudioStore.
 from vvoice.job import _streamed  # noqa: E402

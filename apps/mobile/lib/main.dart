@@ -136,10 +136,9 @@ class _ListenScreenState extends State<ListenScreen> {
     final liveId = _liveSessionId;
     if (liveId != null && path.isNotEmpty) {
       if (mounted) setState(() => _uploading = true);
-      await _pumpRecordingAudio(api);
-      // Догон закончился без ошибки — значит последний кусок принят. Ошибка могла быть
-      // в прошлом тике и уже снята успешным куском, поэтому смотрим на неё только сейчас.
-      final caughtUp = api.lastAudioProblem.isEmpty;
+      // Смотрим на РЕЗУЛЬТАТ догона, а не на «последняя ошибка пуста»: неудачная отправка
+      // тоже очищает поле, и запись без недоставленного хвоста удалили бы с телефона молча.
+      final caughtUp = await _pumpRecordingAudio(api);
       if (mounted) setState(() => _uploading = false);
       if (caughtUp) {
         await api.finishRecordingAudio(liveId);
@@ -162,8 +161,24 @@ class _ListenScreenState extends State<ListenScreen> {
         return;
       }
     }
-    // Куски не доехали (место на сервере или долгий обрыв): файл уходит целиком под тем же
-    // идентификатором — второй сессии с тем же разговором не появится.
+    // Куски не доехали целиком (место на сервере или долгий обрыв). Файл пробуем дослать одним
+    // запросом под тем же идентификатором: «такая запись уже есть» — это успех, а не отказ.
+    if (path.isNotEmpty) {
+      try {
+        final bytes = await readFileBytes(path);
+        await api.uploadSession(bytes, sessionId: liveId);
+      } catch (_) {
+        // Не вышло и так — о разборе скажем словами ниже, а не оставим человека в догадках.
+      }
+      final started = await api.startAnalysis(liveId!);
+      if (!started && mounted) widget.controller.lastError = api.lastAnalysisProblem;
+      if (!mounted) return;
+      final ready = await Navigator.of(context).push<bool>(
+        MaterialPageRoute<bool>(builder: (_) => DigestLoader(api: api, sessionId: liveId)),
+      );
+      if (ready == true) await deleteRecording(path);
+      return;
+    }
     _sessionId = liveId;
     if (_sessionId == null && path.isEmpty) {
       // Записи нет — экран разбора сам объяснит, чего не хватает, без выдумок.
@@ -256,18 +271,19 @@ class _ListenScreenState extends State<ListenScreen> {
   /// одним запросом — и не доезжал (человек видел «1:36» вместо часа). Теперь звук едет кусками
   /// по ходу записи: каждый следующий — только то, чего сервер ещё не имеет. Связь пропала —
   /// догон повторится, а запись на телефоне тем временем продолжается.
-  Future<void> _pumpRecordingAudio(ApiClient api) async {
-    if (_syncingAudio) return;
+  /// Возвращает true, если весь звук записи на сервере (или догонять нечего).
+  Future<bool> _pumpRecordingAudio(ApiClient api) async {
+    if (_syncingAudio) return true;
     final path = widget.controller.lastSavedPath;
-    if (path.isEmpty) return;
+    if (path.isEmpty) return true;
     _syncingAudio = true;
     try {
       final sessionId = _liveSessionId ??= await api.openSession();
-      if (sessionId == null) return;
+      if (sessionId == null) return false;
       var offset = _audioOffset ??= await api.startRecordingAudio(sessionId);
       if (offset == null) {
         _audioOffset = null;
-        return;
+        return false;
       }
       var size = await fileSizeOf(path);
       // Заголовок WAV не звук: сервер сам его не берёт, но и байт-в-байт сравнивать удобнее с ним.
@@ -281,7 +297,7 @@ class _ListenScreenState extends State<ListenScreen> {
           if (mounted && api.lastAudioProblem.isNotEmpty) {
             setState(() => widget.controller.liveWarning = api.lastAudioProblem);
           }
-          return;
+          return false;
         }
         offset = received;
         _audioOffset = received;
@@ -294,6 +310,8 @@ class _ListenScreenState extends State<ListenScreen> {
         final sent = await api.pushPhoneText(sessionId, List<Map<String, dynamic>>.from(widget.controller.phoneSegments));
         if (sent) widget.controller.phoneSegments.clear();
       }
+      // Дошли до конца файла — значит на сервере весь звук, а не «последний кусок прошёл».
+      return true;
     } finally {
       _syncingAudio = false;
     }

@@ -251,7 +251,7 @@ class RecordingService : Service() {
     /// может отказать («microphone busy»). Это не ошибка записи — тогда текст придёт из
     /// облачного потока, и человек всё равно увидит расшифровку.
     private fun startPhoneRecognition() {
-        if (running && !paused && recognizer != null) return // уже слушает
+        if (recognizer != null) return // уже слушает
         if (!SpeechRecognizer.isRecognitionAvailable(this)) return
         try {
             stopPhoneRecognition()
@@ -262,6 +262,9 @@ class RecordingService : Service() {
                 }
 
                 override fun onResults(results: Bundle?) {
+                    // Удачное распознавание — счётчик отказов по нулям: редкие сбои за час
+                    // (сеть, шум) не должны выключать распознавание до конца встречи.
+                    denied = 0
                     emitRecognized(results, final = true)
                     // Слушаем дальше: разговор не заканчивается вместе с фразой.
                     if (running && !paused) restartPhoneRecognition()
@@ -282,7 +285,7 @@ class RecordingService : Service() {
                     if (running && !paused) restartPhoneRecognition()
                 }
 
-                override fun onReadyForSpeech(params: Bundle?) {}
+                override fun onReadyForSpeech(params: Bundle?) { denied = 0 }
                 override fun onBeginningOfSpeech() {}
                 override fun onRmsChanged(rmsdB: Float) {}
                 override fun onBufferReceived(buffer: ByteArray?) {}
