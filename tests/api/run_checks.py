@@ -1713,6 +1713,19 @@ _hg_file = Path(_td) / "iiiiiiiiiiiiiiii.wav"
 check("stream_huge_gap_file_size", _hg_file.stat().st_size == HEADER_SIZE + 32000 * 3600 + 800,
       _hg_file.stat().st_size)
 
+# Обрыв посреди куска: телефон повторил с середины. Хвост обязан лечь на своё место,
+# а не в конец записи — иначе реплики после перекрытия съедут.
+_ov = _AS(_td)
+_ov.start("jjjjjjjjjjjjjjjj")
+_ov.append("jjjjjjjjjjjjjjjj", bytes(i % 256 for i in range(600)), 0)
+_ov_over = _ov.append("jjjjjjjjjjjjjjjj", bytes(i % 256 for i in range(600)), 200)
+# Перекрытие с того же смещения: сервер уже имеет 600 байт, кусок 200..800 дописывает только 600..800.
+check("stream_overlap_writes_tail", _ov_over.get("written") == 200, _ov_over)
+_ov_data = (Path(_td) / "jjjjjjjjjjjjjjjj.wav").read_bytes()[HEADER_SIZE:]
+check("stream_overlap_first_bytes_kept", _ov_data[:600] == bytes(i % 256 for i in range(600)), len(_ov_data))
+check("stream_overlap_in_place", _ov_data[600:800] == bytes(i % 256 for i in range(400, 600)),
+      len(_ov_data))
+
 # Европейский повтор: телефон переотправил уже принятый кусок целиком — второй раз не пишем.
 _eu = _AS(_td)
 _eu.start("dddddddddddddddd")

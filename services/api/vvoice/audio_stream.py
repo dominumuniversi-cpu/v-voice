@@ -160,20 +160,14 @@ class AudioStreams:
             free = self.free_bytes()
             if free is not None and free < len(body):
                 raise NoSpace(free)
-            if need > state.path.stat().st_size:
-                # Файл короче смещения (огромная дыра, тишиной не заливали): пишем ровно
-                # по смещению, чтобы звук не съехал во времени. Место между — пустое.
-                with open(state.path, "r+b") as handle:
-                    handle.seek(need)
-                    handle.write(body)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-            else:
-                with open(state.path, "ab") as handle:
-                    handle.write(body)
-                    handle.flush()
-                    # Сразу на диск: телефон может исчезнуть, а мы обязаны отдать то, что уже слышали.
-                    os.fsync(handle.fileno())
+            # Пишем ровно на своё место, а не «куда-нибудь в конец»: при перекрытии в середине
+            # записи хвост куска обязан лечь на его время, иначе реплики после съедут.
+            with open(state.path, "r+b") as handle:
+                handle.seek(HEADER_SIZE + offset + skip)
+                handle.write(body)
+                handle.flush()
+                # Сразу на диск: телефон может исчезнуть, а мы обязаны отдать то, что уже слышали.
+                os.fsync(handle.fileno())
             # Состояние ведём по НАСТОЯЩЕМУ размеру файла, а не по сумме кусков: иначе
             # незаписанное место снова выглядело бы дырой и потеря двоилась.
             state.received = max(0, state.path.stat().st_size - HEADER_SIZE)
