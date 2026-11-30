@@ -165,11 +165,17 @@ class ApiClient {
   Future<int?> startRecordingAudio(String sessionId) async {
     final (code, body) = await transport.post(
       '/api/v1/sessions/' + sessionId + '/audio/start', <String, dynamic>{}, headers: _headers);
+    final data = _safeDecode(body);
+    if (code == 409 && data['error'] == 'already_finished') {
+      // Сессию уже закрыли разбором: начать приём заново нельзя. Возвращаем заведомо большое
+      // число — для догона это «всё принято», и телефон не будет возить звук без конца.
+      lastLiveProblem = '';
+      return 1 << 40;
+    }
     if (code != 200) {
       lastLiveProblem = 'Сервер не открыл запись (код ' + code.toString() + ').';
       return null;
     }
-    final data = _safeDecode(body);
     final offset = data['offset'];
     return offset is int ? offset : 0;
   }
@@ -191,6 +197,11 @@ class ApiClient {
     }
     final (code, body) = reply;
     final data = _safeDecode(body);
+    if (code == 409 && data['error'] == 'already_finished') {
+      // Сессию уже закрыли — досылать некуда. Возвращаем «принято всё», иначе телефон
+      // будет возить те же байты вечно: догон смотрит только на отставание.
+      return 1 << 40;
+    }
     if (code != 200) {
       // Место на сервере кончилось — это не «сеть моргнула». Говорим прямо, иначе человек
       // будет ждать записи, которой уже не будет.

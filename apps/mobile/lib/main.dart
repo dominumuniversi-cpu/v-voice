@@ -51,9 +51,12 @@ class ListenScreen extends StatefulWidget {
   State<ListenScreen> createState() => _ListenScreenState();
 }
 
-class _ListenScreenState extends State<ListenScreen> {
+class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver {
   final SessionModel session = SessionModel();
   Timer? _ticker;
+
+  /// Периодический догон звука на сервер: работает и в фоне, пока жив процесс приложения.
+  Timer? _catchUpTimer;
   final ConsentStore consentStore = ConsentStore(store: prefs.PrefsKeyValueStore());
 
   /// Идёт отправка записи на сервер: кнопка разбора в это время не врёт «готово».
@@ -133,6 +136,22 @@ class _ListenScreenState extends State<ListenScreen> {
     // Запись по ходу разговора уже едет на сервер кусками. Догоняем остаток и закрываем приём,
     // вместо того чтобы пересылать весь файл заново: именно эта пересылка обрывалась на длинной
     // записи, оставляя от часа «1:36».
+    //
+    // Служба записи может дослать разговор целиком без экрана (экран в фоне событий не получает).
+    // Тогда сессия уже закрыта, и её идентификатор берём у контроллера, а не из памяти экрана.
+    final accepted = widget.controller.acceptedByServer;
+    if (accepted.isNotEmpty && path.isNotEmpty) {
+      if (mounted) setState(() => _uploading = true);
+      final started = await api.startAnalysis(accepted);
+      if (mounted) setState(() => _uploading = false);
+      if (!started && mounted) widget.controller.lastError = api.lastAnalysisProblem;
+      if (!mounted) return;
+      final ready = await Navigator.of(context).push<bool>(
+        MaterialPageRoute<bool>(builder: (_) => DigestLoader(api: api, sessionId: accepted)),
+      );
+      if (ready == true) await deleteRecording(path);
+      return;
+    }
     final liveId = _liveSessionId;
     if (liveId != null && path.isNotEmpty) {
       if (mounted) setState(() => _uploading = true);
@@ -288,6 +307,9 @@ class _ListenScreenState extends State<ListenScreen> {
   Future<bool> _runningSync(ApiClient api) async {
     final path = widget.controller.lastSavedPath;
     if (path.isEmpty) return true;
+    // Служба записи дослала весь файл сама — второй раз те же байты на сервер не отправляем:
+    // сессию она уже закрыла, и повтор открыл бы новую с той же записью.
+    if (widget.controller.acceptedByServer.isNotEmpty && _audioOffset == null) return true;
     final sessionId = _liveSessionId ??= await api.openSession();
     if (sessionId == null) return false;
     var offset = _audioOffset ??= await api.startRecordingAudio(sessionId);
@@ -300,7 +322,10 @@ class _ListenScreenState extends State<ListenScreen> {
     while (offset < size) {
       final (chunk, next) = await readChunkFrom(path, offset, _audioChunkBytes);
       if (chunk.isEmpty) break;
-      final received = await api.appendRecordingAudio(sessionId, chunk, offset);
+      // Куска не должно ждать следующего тика: при отставании на десятки мегабайт
+      // один тик в секунду отправил бы 128 КБ в секунду — двадцать пять минут на час записи.
+      final sentFrom = next - chunk.length;
+      final received = await api.appendRecordingAudio(sessionId, chunk, sentFrom);
       if (received == null) {
         // Не дошло — оставляем указатель на месте и попробуем в следующий раз. Запись в файле
         // цела, поэтому повторить можно сколько угодно раз.
@@ -309,8 +334,13 @@ class _ListenScreenState extends State<ListenScreen> {
         }
         return false;
       }
-      offset = received;
-      _audioOffset = received;
+      if (received < sentFrom + chunk.length) {
+        // Сервер не принял хвост целиком — просим его байты на следующем заходе.
+        offset = _audioOffset = received;
+        size = await fileSizeOf(path);
+        continue;
+      }
+      offset = _audioOffset = received;
       if (mounted) setState(() => widget.controller.serverReceivedBytes = received);
       size = await fileSizeOf(path);
     }
@@ -492,6 +522,19 @@ class _ListenScreenState extends State<ListenScreen> {
       if (mounted) setState(() => consent = loaded);
     });
     // Тик раз в секунду: время записи — факт, который человек проверяет глазами.
+    // Пока экран горит, догон идёт по изменениям контроллера. В фоне эти изменения
+    // не доставляются, и звук копился в файле: 22 минуты записи, 1:47 на сервере.
+    // Поэтому на выходе из фона явно догоняем недосланное, а раз в 20 с пробуем снова.
+    WidgetsBinding.instance.addObserver(this);
+    // Пока экран открыт, просьбу «дослать звук» сразу передаём службе записи: она живёт
+    // и в фоне, и её догон не зависит от того, доставляются ли события экрану.
+    // Службе записи нужны адрес сервера и ключ: она досылает звук сама, без экрана.
+    widget.controller.putSyncConfig(scope.serverUrl, scope.config.deviceToken);
+    widget.controller.syncListener = () => widget.controller.requestNativeSync();
+    _catchUpTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+      final scope = ServerScope.maybeOf(context);
+      if (scope != null) _pumpRecordingAudio(scope.config.api);
+    });
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
       setState(() => session.tick(recording: widget.controller.state == RecordingState.recording));
@@ -507,7 +550,21 @@ class _ListenScreenState extends State<ListenScreen> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Возврат на экран и уход в фон — оба момента хороши для догона: человек либо сейчас
+    // смотрит, либо как раз оставил телефон в кармане, и звуку незачем копиться.
+    if (state == AppLifecycleState.resumed || state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      final scope = ServerScope.maybeOf(context);
+      if (scope != null) _pumpRecordingAudio(scope.config.api);
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    widget.controller.syncListener = null;
+    _catchUpTimer?.cancel();
     _ticker?.cancel();
     widget.controller.dispose();
     super.dispose();

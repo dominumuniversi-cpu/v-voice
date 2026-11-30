@@ -59,6 +59,27 @@ class MethodChannelBridge implements RecordingBridge {
   }
 
   @override
+  Future<void> putSyncConfig(String baseUrl, String deviceToken) async {
+    try {
+      await _method.invokeMethod<String>('putSyncConfig', <String, String>{
+        'base_url': baseUrl,
+        'token': deviceToken,
+      });
+    } catch (_) {
+      // Старая сборка натива настройку не знает: догон пойдёт из приложения, а не из службы.
+    }
+  }
+
+  @override
+  Future<void> requestSync() async {
+    try {
+      await _method.invokeMethod<String>('requestSync');
+    } catch (_) {
+      // Старая сборка натива метода не знает — догон всё равно идёт при возврате в приложение.
+    }
+  }
+
+  @override
   Future<bool> batteryRestricted() async {
     try {
       final result = await _method.invokeMethod<bool>('batteryRestricted');

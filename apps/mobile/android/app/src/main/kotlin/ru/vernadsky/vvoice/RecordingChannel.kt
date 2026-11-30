@@ -41,6 +41,13 @@ class RecordingChannel(private val context: Context, messenger: BinaryMessenger)
                 // Записи, лежащие на телефоне. Нужны после падения процесса: файл цел (заголовок
                 // WAV обновляется на лету), но приложение о нём не знает — и разговор пропадает.
                 "listRecordings" -> result.success(listRecordings())
+                // Догон звука: экран просит службу дослать накопленное (она живёт и в фоне).
+                "requestSync" -> { sendAction(RecordingService.ACTION_SYNC); result.success("ok") }
+                // Адрес сервера и ключ — службе: она досылает звук сама, даже когда экрана нет.
+                "putSyncConfig" -> {
+                    putSyncConfig(call.argument<String>("base_url") ?: "", call.argument<String>("token") ?: "")
+                    result.success("ok")
+                }
                 else -> result.notImplemented()
             }
         }
@@ -123,14 +130,22 @@ class RecordingChannel(private val context: Context, messenger: BinaryMessenger)
 
     companion object {
         private const val TAG = "RecordingChannel"
+        /** Настройки, которые приложение кладёт перед записью: адрес сервера и ключ устройства. */
+        const val PREFS = "vvoice_sync"
+        const val KEY_API = "api"
+        const val KEY_TOKEN = "token"
         const val CHANNEL = "vvoice/recording"
         var state: String = "idle"
             private set
 
+        /** Контекст приложения: настройки догона читаются и из службы, где экрана нет. */
+        private var appContext: Context? = null
+
         private var eventSink: EventChannel.EventSink? = null
         private var eventsChannel: EventChannel? = null
 
-        fun attach(messenger: BinaryMessenger) {
+        fun attach(context: Context, messenger: BinaryMessenger) {
+            appContext = context.applicationContext
             // ВАЖНО: это EventChannel, а не MethodChannel. Flutter при подписке присылает метод
             // listen/onListen и ждёт onListen-событие — на MethodChannel события не придут никогда.
             eventsChannel = EventChannel(messenger, CHANNEL + "/events")
@@ -144,6 +159,30 @@ class RecordingChannel(private val context: Context, messenger: BinaryMessenger)
                     eventSink = null
                 }
             })
+        }
+
+        /** Адрес сервера, заданный в приложении. Сервер настраивается на экране, а не в коде. */
+        fun apiBase(context: Context): String? {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            return prefs.getString(KEY_API, null)?.trim()?.trimEnd('/')?.ifEmpty { null }
+        }
+
+        /** Ключ устройства: сервер пускает только своих. Пустая строка — открытый стенд. */
+        fun deviceKey(context: Context): String {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            return prefs.getString(KEY_TOKEN, null)?.trim() ?: ""
+        }
+
+        /** Запоминает адрес сервера и ключ так, чтобы их увидела служба записи. */
+        fun putSyncConfig(baseUrl: String, token: String) {
+            val ctx = appContext ?: return
+            val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            prefs.edit().putString(KEY_API, baseUrl.trim().trimEnd('/')).putString(KEY_TOKEN, token.trim()).apply()
+        }
+
+        /** Сервер уже принял весь звук этого файла: экран не должен возить его заново. */
+        fun emitServerAccepted(sessionId: String) {
+            eventSink?.success(mapOf("type" to "server_accepted", "session" to sessionId))
         }
 
         fun emitState(newState: String) { state = newState; eventSink?.success(mapOf("type" to "state", "value" to newState)) }

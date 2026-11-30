@@ -17,7 +17,7 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(@NonNull flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         RecordingChannel(this, flutterEngine.dartExecutor.binaryMessenger)
-        RecordingChannel.attach(flutterEngine.dartExecutor.binaryMessenger)
+        RecordingChannel.attach(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         ActivityCompat.requestPermissions(
             this,
             arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS),

@@ -31,6 +31,13 @@ abstract class RecordingBridge {
 
   /// Открыть системный экран, где человек снимает ограничение сам.
   Future<void> openBatterySettings() async {}
+
+  /// Просьба службе записи самой дослать звук на сервер. Пусто по умолчанию: тестовому
+  /// бриджу нечего досылать, а экран от этого не должен ломаться.
+  Future<void> requestSync() async {}
+
+  /// Адрес сервера и ключ для догона в фоне: служба записи досылает звук сама.
+  Future<void> putSyncConfig(String baseUrl, String deviceToken) async {}
 }
 
 /// Ошибки записи в человеческом виде: человек должен понимать, что случилось.
@@ -89,8 +96,22 @@ class RecordingController {
   double level = 0;
   String lastError = '';
 
+  /// Сессия, звук которой служба записи уже дослала целиком и закрыла. Пусто — ещё не закрыта.
+  String acceptedByServer = '';
+
   /// Записи, лежащие на телефоне (после сбоя их видно и можно разобрать).
   Future<List<Map<String, Object>>> listRecordings() => bridge.listRecordings();
+
+  /// Что делать, когда служба записи просит дослать звук. Ставит экран, пока он открыт:
+  /// в фоне экрана нет, но служба всё равно догоняет — она живёт дольше него.
+  void Function()? syncListener;
+
+  /// Сказать службе записи: «догоняй сейчас».
+  Future<void> requestNativeSync() => bridge.requestSync();
+
+  /// Отдать службе адрес сервера и ключ. Без них фоновый догон не знает, куда слать звук.
+  Future<void> putSyncConfig(String baseUrl, String deviceToken) =>
+      bridge.putSyncConfig(baseUrl, deviceToken);
 
   /// Путь к последней сохранённой записи (пустой, пока ничего не сохранено).
   /// Нужен, чтобы разбор знал, какую запись отправлять на сервер.
@@ -189,6 +210,14 @@ class RecordingController {
           lastSavedPath = path;
           final ms = event['duration_ms'];
           lastDurationMs = ms is num ? ms.toInt() : 0;
+          _emit();
+        }
+      } else if (event['type'] == 'server_accepted') {
+        // Служба записи сама дослала звук и закрыла приём. Экран отпускает файл: снова
+        // открывать к нему сессию нельзя, а повторять пересылку того же звука — вредно.
+        final session = event['session'] as String?;
+        if (session != null && session.isNotEmpty) {
+          acceptedByServer = session;
           _emit();
         }
       } else if (event['type'] == 'phone_text') {

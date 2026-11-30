@@ -22,6 +22,9 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Log
+import java.net.HttpURLConnection
+import java.net.URL
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 
@@ -52,6 +55,13 @@ class RecordingService : Service() {
     private var writer: FileOutputStream? = null
     /// Файл текущей записи: финализация и событие saved должны говорить об этом же файле.
     private var currentFile: File? = null
+    // Догон звука на сервер. Живёт в службе, а не на экране: экран в фоне не получает событий,
+    // и 30.11.2026 из 22 минут разговора на сервере оказалось 1:47.
+    private var syncThread: Thread? = null
+    private var syncWanted = false
+    private var syncSession: String? = null
+    private var syncOffset: Long = 0
+    private var syncClosed = false
     private var focusRequest: Any? = null
     private var voiceLost = false
     private var worker: Thread? = null
@@ -74,9 +84,18 @@ class RecordingService : Service() {
             // даже когда запись уже идёт.
             ACTION_PAUSE -> { paused = true; stopPhoneRecognition(); RecordingChannel.emitState("paused"); startForegroundWithNotification(); return START_STICKY }
             ACTION_RESUME -> { paused = false; denied = 0; startPhoneRecognition(); RecordingChannel.emitState("recording"); startForegroundWithNotification(); return START_STICKY }
+            // Экран просит дослать звук: сюда он попадает по возвращении в приложение.
+            ACTION_SYNC -> { startSync(); return START_STICKY }
+            // Всё, что было на телефоне, уже на сервере: сессия закрыта, те же байты не возим.
+            ACTION_ACCEPTED -> {
+                intent.getStringExtra(EXTRA_SESSION)?.let { syncSession = it; syncClosed = true }
+                return START_STICKY
+            }
         }
         startForegroundWithNotification()
         startRecording()
+        // Догон поднимаем вместе с записью: он идёт, пока служба жива, и не зависит от экрана.
+        startSync()
         return START_STICKY
     }
 
@@ -433,6 +452,126 @@ class RecordingService : Service() {
         super.onDestroy()
     }
 
+    /// Поднимает догон звука, если он уже не идёт.
+    ///
+    /// Почему в службе, а не на экране: события экрану в фоне не доставляются, а служба
+    /// с записью живёт и в кармане. Пока экран горел, догон шёл по его тику; стоило погасить
+    /// — и 22-минутный разговор уехал на сервер только в первых 1:47.
+    private fun startSync() {
+        syncWanted = true
+        if (syncThread?.isAlive == true) return
+        syncThread = Thread { syncLoop() }.also { it.start() }
+    }
+
+    /// Крутится, пока идёт запись: досылает всё, чего на сервере ещё нет.
+    private fun syncLoop() {
+        while (syncWanted && running) {
+            val file = currentFile
+            val path = file?.absolutePath ?: ""
+            if (path.isNotEmpty() && !syncClosed) {
+                try {
+                    syncPass(path)
+                } catch (e: Exception) {
+                    // Сеть пропала или сервер не ответил — не беда: сохранили offset, повторим.
+                    Log.i(TAG, "догон звука: " + e.message)
+                }
+            }
+            // Состояние догона — в журнал: экран в фоне не видит, шёл ли он вообще.
+            if (syncOffset > 0L && syncClosed) Log.i(TAG, "догон звука: всё на сервере")
+            Thread.sleep(SYNC_EVERY_MS)
+        }
+        syncThread = null
+    }
+
+    /// Один проход: открыть приём и выслать всё, чего сервер ещё не имеет.
+    private fun syncPass(path: String) {
+        val api = apiBase() ?: return
+        val session = syncSession ?: openSession(api)?.also { syncSession = it } ?: return
+        if (syncOffset <= 0L) {
+            val started = postJson(api + "/api/v1/sessions/" + session + "/audio/start", "{}")
+            if (started.code == 409) {
+                // Сессию уже закрыли разбором: тот же файл второй раз не возим.
+                syncClosed = true
+                notifyAccepted(session)
+                return
+            }
+            if (started.code != 200) return
+            syncOffset = JSONObject(started.body).optLong("offset", 0L)
+        }
+        val source = File(path)
+        if (!source.exists()) return
+        var size = source.length()
+        while (running && syncOffset < size && !syncClosed) {
+            val start = syncOffset
+            val chunk = readRange(source, start, SYNC_CHUNK_BYTES)
+            if (chunk.isEmpty()) break
+            val body = JSONObject()
+                .put("pcm_base64", android.util.Base64.encodeToString(chunk, android.util.Base64.NO_WRAP))
+                .put("offset", start)
+                .toString()
+            val sent = postJson(api + "/api/v1/sessions/" + session + "/audio/append", body)
+            if (sent.code == 409 && JSONObject(sent.body).optString("error") == "already_finished") {
+                syncClosed = true
+                notifyAccepted(session)
+                return
+            }
+            if (sent.code != 200) return
+            syncOffset = JSONObject(sent.body).optLong("received", start + chunk.size)
+            size = source.length()
+        }
+        if (syncOffset >= size) {
+            // Дочитали файл до конца — приём закрываем: сервер проставит длину записи.
+            postJson(api + "/api/v1/sessions/" + session + "/audio/finish", "{}")
+            syncClosed = true
+            notifyAccepted(session)
+        }
+    }
+
+    private fun readRange(source: File, start: Long, limit: Int): ByteArray {
+        java.io.RandomAccessFile(source, "r").use { handle ->
+            handle.seek(start)
+            val length = minOf(limit.toLong(), handle.length() - start).toInt()
+            if (length <= 0) return ByteArray(0)
+            val out = ByteArray(length)
+            handle.readFully(out)
+            return out
+        }
+    }
+
+    /// Открывает сессию разговора (или берёт уже открытую экраном).
+    private fun openSession(api: String): String? {
+        val reply = postJson(api + "/api/v1/sessions/open", "{}")
+        return if (reply.code == 200) JSONObject(reply.body).optString("session_id").ifEmpty { null } else null
+    }
+
+    private data class Reply(val code: Int, val body: String)
+
+    /// Мелкий POST формы JSON: тянуть сюда HTTP-клиент ради двух вызовов незачем.
+    private fun postJson(url: String, body: String): Reply {
+        val connection = URL(url).openConnection() as HttpURLConnection
+        return try {
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 60_000
+            val key = deviceKey()
+            if (key.isNotEmpty()) connection.setRequestProperty("Authorization", "Bearer " + key)
+            connection.setRequestProperty("Content-Type", "application/json")
+            connection.doOutput = true
+            connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            Reply(code, stream?.bufferedReader()?.use { it.readText() } ?: "")
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun apiBase(): String? = RecordingChannel.apiBase(this)
+
+    private fun deviceKey(): String = RecordingChannel.deviceKey(this)
+
+    private fun notifyAccepted(session: String) = RecordingChannel.emitServerAccepted(session)
+
     companion object {
         private const val TAG = "RecordingService"
         private const val CHANNEL_ID = "voice_record"
@@ -450,6 +589,13 @@ class RecordingService : Service() {
         const val ACTION_STOP = "ru.vernadsky.vvoice.STOP"
         const val ACTION_PAUSE = "ru.vernadsky.vvoice.PAUSE"
         const val ACTION_RESUME = "ru.vernadsky.vvoice.RESUME"
+        const val ACTION_SYNC = "ru.vernadsky.vvoice.SYNC"
+        const val ACTION_ACCEPTED = "ru.vernadsky.vvoice.ACCEPTED"
+        const val EXTRA_SESSION = "session"
+        /** Как часто догоняем по ходу записи. Раз в 20 с звук копится максимум ~640 КБ. */
+        private const val SYNC_EVERY_MS = 20_000L
+        /** Размер куска для отправки: 4 секунды звука. При обрыве теряется не больше. */
+        private const val SYNC_CHUNK_BYTES = 128 * 1024
     }
 
     /**
