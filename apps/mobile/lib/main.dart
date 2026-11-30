@@ -166,10 +166,17 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
       if (mounted) setState(() => _uploading = false);
       if (!started && mounted) widget.controller.lastError = api.lastAnalysisProblem;
       if (!mounted) return;
-      final ready = await Navigator.of(context).push<bool>(
+      final digestReady = await Navigator.of(context).push<bool>(
         MaterialPageRoute<bool>(builder: (_) => DigestLoader(api: api, sessionId: accepted)),
       );
-      if (ready == true) await deleteRecording(path);
+      // Файл стираем только после показанного разбора — правило, общее для всех ветвей:
+      // без него неудачный запуск разбора стоил бы человеку единственной копии разговора.
+      final removed = digestReady == true ? await deleteRecording(path) : false;
+      if (digestReady == true && !removed && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Разбор получен, но запись с телефона удалить не удалось — она останется в памяти приложения.'),
+        ));
+      }
       return;
     }
     final liveId = _liveSessionId;
