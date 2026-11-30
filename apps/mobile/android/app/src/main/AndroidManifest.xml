@@ -15,6 +15,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Досылка звука на сервер идёт из той же службы, что и запись: это работа с данными. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
     <uses-feature android:name="android.hardware.microphone" android:required="true" />
 
@@ -39,10 +41,15 @@
             </intent-filter>
         </activity>
 
+        <!--
+          dataSync — потому что служба не только пишет звук, но и досылает его на сервер.
+          Без второго типа Android 14+ требует микрофонную службу заканчивать работу,
+          когда экран погас, — а запись разговора длится часами.
+        -->
         <service
             android:name=".RecordingService"
             android:exported="false"
-            android:foregroundServiceType="microphone"
+            android:foregroundServiceType="microphone|dataSync"
             android:stopWithTask="false" />
     </application>
 </manifest>

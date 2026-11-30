@@ -41,6 +41,8 @@ class RecordingChannel(private val context: Context, messenger: BinaryMessenger)
                 // Записи, лежащие на телефоне. Нужны после падения процесса: файл цел (заголовок
                 // WAV обновляется на лету), но приложение о нём не знает — и разговор пропадает.
                 "listRecordings" -> result.success(listRecordings())
+                // Сессия, куда служба записи уже дослала звук целиком (пусто — ещё нет).
+                "acceptedSession" -> result.success(RecordingService.Shared.lastAcceptedSession)
                 // Догон звука: экран просит службу дослать накопленное (она живёт и в фоне).
                 "requestSync" -> { sendAction(RecordingService.ACTION_SYNC); result.success("ok") }
                 // Адрес сервера и ключ — службе: она досылает звук сама, даже когда экрана нет.

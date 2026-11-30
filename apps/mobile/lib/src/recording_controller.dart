@@ -38,6 +38,12 @@ abstract class RecordingBridge {
 
   /// Адрес сервера и ключ для догона в фоне: служба записи досылает звук сама.
   Future<void> putSyncConfig(String baseUrl, String deviceToken) async {}
+
+  /// Сессия, куда служба записи уже дослала звук целиком. Спрашиваем при открытии разбора:
+  /// событие в этот момент экран мог пропустить, пока его самого не было на экране.
+  Future<String> acceptedSession() async => '';
+
+
 }
 
 /// Ошибки записи в человеческом виде: человек должен понимать, что случилось.
@@ -112,6 +118,13 @@ class RecordingController {
   /// Отдать службе адрес сервера и ключ. Без них фоновый догон не знает, куда слать звук.
   Future<void> putSyncConfig(String baseUrl, String deviceToken) =>
       bridge.putSyncConfig(baseUrl, deviceToken);
+
+  /// Спросить у службы, дослала ли она разговор целиком, и запомнить ответ.
+  Future<String> refreshAccepted() async {
+    final session = await bridge.acceptedSession();
+    if (session.isNotEmpty) acceptedByServer = session;
+    return acceptedByServer;
+  }
 
   /// Путь к последней сохранённой записи (пустой, пока ничего не сохранено).
   /// Нужен, чтобы разбор знал, какую запись отправлять на сервер.

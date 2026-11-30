@@ -570,7 +570,10 @@ class RecordingService : Service() {
 
     private fun deviceKey(): String = RecordingChannel.deviceKey(this)
 
-    private fun notifyAccepted(session: String) = RecordingChannel.emitServerAccepted(session)
+    private fun notifyAccepted(session: String) {
+        Shared.rememberAccepted(session)
+        RecordingChannel.emitServerAccepted(session)
+    }
 
     companion object {
         private const val TAG = "RecordingService"

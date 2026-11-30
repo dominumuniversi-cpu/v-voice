@@ -79,6 +79,16 @@ class MethodChannelBridge implements RecordingBridge {
     }
   }
 
+  /// Сессия, куда служба записи уже дослала звук целиком. Пусто — такой ещё нет.
+  @override
+  Future<String> acceptedSession() async {
+    try {
+      return (await _method.invokeMethod<String>('acceptedSession')) ?? '';
+    } catch (_) {
+      return '';
+    }
+  }
+
   @override
   Future<bool> batteryRestricted() async {
     try {

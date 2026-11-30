@@ -138,8 +138,8 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
     // записи, оставляя от часа «1:36».
     //
     // Служба записи может дослать разговор целиком без экрана (экран в фоне событий не получает).
-    // Тогда сессия уже закрыта, и её идентификатор берём у контроллера, а не из памяти экрана.
-    final accepted = widget.controller.acceptedByServer;
+    // Тогда сессия уже закрыта, и её идентификатор спрашиваем у службы, а не у памяти экрана.
+    final accepted = await widget.controller.refreshAccepted();
     if (accepted.isNotEmpty && path.isNotEmpty) {
       if (mounted) setState(() => _uploading = true);
       final started = await api.startAnalysis(accepted);
