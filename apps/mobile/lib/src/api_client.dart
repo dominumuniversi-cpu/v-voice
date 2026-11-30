@@ -59,11 +59,6 @@ class ApiClient {
       headers: _headers,
     );
     final data = _safeDecode(body);
-    if (code == 409 && tolerateExisting) {
-      // Уже на сервере — это успех: разбирать можно прямо эту сессию.
-      final kept = (data['session_id'] ?? sessionId ?? '').toString();
-      return kept.isEmpty ? null : kept;
-    }
     if (code != 200) {
       final message = (data['message'] ?? '').toString();
       return ExportResult(0, 0, 0, message.isNotEmpty ? message : 'Сервер ответил кодом ' + code.toString() + '.');

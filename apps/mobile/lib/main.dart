@@ -138,8 +138,7 @@ class _ListenScreenState extends State<ListenScreen> {
       if (mounted) setState(() => _uploading = true);
       // Смотрим на РЕЗУЛЬТАТ догона, а не на «последняя ошибка пуста»: неудачная отправка
       // тоже очищает поле, и запись без недоставленного хвоста удалили бы с телефона молча.
-      await _waitForSync();
-      final caughtUp = await _pumpRecordingAudio(api, force: true);
+      final caughtUp = await _pumpRecordingAudio(api);
       if (mounted) setState(() => _uploading = false);
       if (caughtUp) {
         await api.finishRecordingAudio(liveId);
@@ -273,61 +272,56 @@ class _ListenScreenState extends State<ListenScreen> {
   /// одним запросом — и не доезжал (человек видел «1:36» вместо часа). Теперь звук едет кусками
   /// по ходу записи: каждый следующий — только то, чего сервер ещё не имеет. Связь пропала —
   /// догон повторится, а запись на телефоне тем временем продолжается.
-  /// Возвращает true, если весь звук записи на сервере (или догонять нечего).
-  Future<bool> _pumpRecordingAudio(ApiClient api, {bool force = false}) async {
-    // Сейчас догоняет другой проход — значит результата ещё нет: true здесь значило бы
-    // «весь звук на сервере» и позволило бы открыть разбор по неполной записи.
-    if (_syncingAudio && !force) return false;
-    final path = widget.controller.lastSavedPath;
-    if (path.isEmpty) return true;
-    _syncingAudio = true;
-    try {
-      final sessionId = _liveSessionId ??= await api.openSession();
-      if (sessionId == null) return false;
-      var offset = _audioOffset ??= await api.startRecordingAudio(sessionId);
-      if (offset == null) {
-        _audioOffset = null;
-        return false;
-      }
-      var size = await fileSizeOf(path);
-      // Заголовок WAV не звук: сервер сам его не берёт, но и байт-в-байт сравнивать удобнее с ним.
-      while (offset < size) {
-        final (chunk, next) = await readChunkFrom(path, offset, _audioChunkBytes);
-        if (chunk.isEmpty) break;
-        final received = await api.appendRecordingAudio(sessionId, chunk, offset);
-        if (received == null) {
-          // Не дошло — оставляем указатель на месте и попробуем в следующий раз. Запись в файле
-          // цела, поэтому повторить можно сколько угодно раз.
-          if (mounted && api.lastAudioProblem.isNotEmpty) {
-            setState(() => widget.controller.liveWarning = api.lastAudioProblem);
-          }
-          return false;
-        }
-        offset = received;
-        _audioOffset = received;
-        if (mounted) setState(() => widget.controller.serverReceivedBytes = received);
-        size = await fileSizeOf(path);
-      }
-      // Фразы, распознанные самим телефоном, тоже уходят на сервер: без них тихие минуты
-      // пропадут из итоговой расшифровки. Отправляем после звука — они про этот же звук.
-      if (widget.controller.phoneSegments.isNotEmpty) {
-        final sent = await api.pushPhoneText(sessionId, List<Map<String, dynamic>>.from(widget.controller.phoneSegments));
-        if (sent) widget.controller.phoneSegments.clear();
-      }
-      // Дошли до конца файла — значит на сервере весь звук, а не «последний кусок прошёл».
-      return true;
-    } finally {
-      _syncingAudio = false;
-    }
+  Future<bool> _pumpRecordingAudio(ApiClient api) {
+    // Один догон за раз: второй проход читал бы тот же указатель и слал бы те же куски.
+    // Ждущий просто дождётся результата идущего — и получит его ответ.
+    final current = _syncFuture;
+    if (current != null) return current;
+    final pending = _runningSync(api);
+    _syncFuture = pending;
+    return pending.whenComplete(() {
+      if (identical(_syncFuture, pending)) _syncFuture = null;
+    });
   }
 
-  /// Ждёт, пока завершится идущий догон (не дольше нескольких секунд).
-  Future<void> _waitForSync() async {
-    var waited = 0;
-    while (_syncingAudio && waited < 15000) {
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      waited += 100;
+  /// Сам проход догона. Возвращает true, если весь звук записи на сервере.
+  Future<bool> _runningSync(ApiClient api) async {
+    final path = widget.controller.lastSavedPath;
+    if (path.isEmpty) return true;
+    final sessionId = _liveSessionId ??= await api.openSession();
+    if (sessionId == null) return false;
+    var offset = _audioOffset ??= await api.startRecordingAudio(sessionId);
+    if (offset == null) {
+      _audioOffset = null;
+      return false;
     }
+    var size = await fileSizeOf(path);
+    // Заголовок WAV не звук: сервер принимает его, но длину записи считает по данным.
+    while (offset < size) {
+      final (chunk, next) = await readChunkFrom(path, offset, _audioChunkBytes);
+      if (chunk.isEmpty) break;
+      final received = await api.appendRecordingAudio(sessionId, chunk, offset);
+      if (received == null) {
+        // Не дошло — оставляем указатель на месте и попробуем в следующий раз. Запись в файле
+        // цела, поэтому повторить можно сколько угодно раз.
+        if (mounted && api.lastAudioProblem.isNotEmpty) {
+          setState(() => widget.controller.liveWarning = api.lastAudioProblem);
+        }
+        return false;
+      }
+      offset = received;
+      _audioOffset = received;
+      if (mounted) setState(() => widget.controller.serverReceivedBytes = received);
+      size = await fileSizeOf(path);
+    }
+    // Фразы, распознанные самим телефоном, тоже уходят на сервер: без них тихие минуты
+    // пропадут из итоговой расшифровки. Отправляем после звука — они про этот же звук.
+    if (widget.controller.phoneSegments.isNotEmpty) {
+      final sent = await api.pushPhoneText(sessionId, List<Map<String, dynamic>>.from(widget.controller.phoneSegments));
+      if (sent) widget.controller.phoneSegments.clear();
+    }
+    // Дошли до конца файла — значит на сервере весь звук, а не «последний кусок прошёл».
+    return true;
   }
 
   /// Сколько байт звука отправлять за раз. 128 КБ — это четыре секунды: при обрыве теряется
@@ -337,8 +331,8 @@ class _ListenScreenState extends State<ListenScreen> {
   /// Сколько байт записи сервер уже принял. null — приём ещё не начинался.
   int? _audioOffset;
 
-  /// Догон идёт: не плодим параллельные отправки одного и того же звука.
-  bool _syncingAudio = false;
+  /// Идущий догон звука. Второй проход не запускается — ждущий получает этот же результат.
+  Future<bool>? _syncFuture;
 
   /// Отправляет на разбор запись, найденную на телефоне.
   ///
