@@ -1,4 +1,4 @@
-"""HTTP-слой: разбор запросов и сборка ответов без веб-фреймворка.
+﻿"""HTTP-слой: разбор запросов и сборка ответов без веб-фреймворка.
 
 Зачем без FastAPI: чтобы поведение (коды, тела, валидация) проверялось в CI без установки
 фреймворка и без базы. Роуты — чистые функции `handle(method, path, body)`, а тонкая обёртка
@@ -560,7 +560,11 @@ def handle(method: str, path: str, raw_body: str = "", *, sender: Any = None,
             _live_state = live_sessions.peek(body["session_id"]) if live_sessions is not None else None
             opened_live = _live_state is not None and (
                 bool(_live_state.live.finals) or _live_state.live.volatile is not None)
-            store.save(body["session_id"], audio, replace=opened_live)
+            # Явная просьба владельца «отправить файл заново»: без неё догнать старую недогруженную
+            # запись было нечем — сервер отвечал «уже есть», и файл с телефона оставался единственной
+            # полной копией. Действие заменяющее, поэтому спрашивают явно в теле запроса.
+            _replace_by_request = payload.get("replace") is True
+            store.save(body["session_id"], audio, replace=opened_live or _replace_by_request)
         except FileExistsError:
             # Повтор той же загрузки — не ошибка человека, а обычный сбой сети. Отдаём идентификатор
             # уже лежащей записи, иначе он не знает, куда идти за расшифровкой.

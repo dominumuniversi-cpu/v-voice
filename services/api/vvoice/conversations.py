@@ -1,4 +1,4 @@
-"""Журнал разговоров для экрана «Разговоры».
+﻿"""Журнал разговоров для экрана «Разговоры».
 
 Зачем это отдельный модуль: список собирается из двух каталогов на диске (звук и разбор),
 а не из базы, — и правило «что считать разговором» должно быть в одном месте, чтобы экран,
@@ -14,12 +14,29 @@
 from __future__ import annotations
 
 import time
+import wave
 from pathlib import Path
 from typing import Any
 
 from .digest_store import DigestStore
 from .sessions import is_session_id
 from .storage import AudioStore
+
+
+def wav_seconds(path: Path) -> int | None:
+    """Длительность по НАСТОЯЩЕМУ заголовку файла. None — не прочитать.
+
+    Почему не «(размер - 44) / 32000»: так считает только звук, записанный телефоном
+    (16 кГц моно). Файл другой частоты или в двух каналах даёт по этой формуле случайное
+    число, и экран показывает 2:13 у разговора на 13 минут. Формула была подписью,
+    которую никто не сверял с файлом; header — то, что в файле написано.
+    """
+    try:
+        with wave.open(str(path), "rb") as handle:
+            rate = handle.getframerate() or 1
+            return int(handle.getnframes() / float(rate))
+    except (OSError, EOFError, wave.Error):
+        return None
 
 
 def _files(root: Path, suffix: str) -> dict[str, Path]:
@@ -60,8 +77,9 @@ def list_conversations(audio: AudioStore | None, digests: DigestStore | None) ->
             started = path.stat().st_mtime
         except OSError:
             continue
-        # 44 байта — заголовок WAV; длительность считаем по 16 кГц моно 16 бит, как пишет экран.
-        seconds = max(0, (size - 44) // 32000) if size > 44 else 0
+        # Длительность — из заголовка самого файла. Не прочитался — честный 0
+        # («длину не знаем»), а не величина, посчитанная по чужой частоте.
+        seconds = wav_seconds(path) or 0
         by_id[session_id] = {"session_id": session_id, "started": started, "size": size,
                              "duration_s": seconds, "has_audio": True, "ready": False}
 

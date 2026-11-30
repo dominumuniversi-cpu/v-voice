@@ -1,4 +1,4 @@
-"""test_evidence.py без pytest — прогон на чистом Python.
+﻿"""test_evidence.py без pytest — прогон на чистом Python.
 
 Импортирует ровно те же функции валидатора, что и pytest-файл, и проверяет те же утверждения,
 чтобы поведение было проверено уже сейчас. Запуск: python tests/api/run_checks.py
@@ -1337,6 +1337,33 @@ check("journal_audio_is_wav", _au.status == 200 and _au.headers.get('Content-Typ
       and len(_au.body if isinstance(_au.body, bytes) else b'') > 44, _au.status)
 _anon = _route_of('/api/v1/sessions/aaa111bbb222ccc3/audio')
 check("audio_route_resolves", _anon[0] == '/api/v1/sessions/{session_id}/audio', _anon)
+# Длительность берётся из заголовка, а не из «(размер - 44) / 32000»: по формуле файл
+# 8 кГц моно звучал вдвое длиннее, а 16 кГц стерео — наоборот. Живой случай: разговор на
+# 13 минут показывался как 2:13, потому что формула не сверялась с самим файлом.
+import struct as _struct, wave as _wavemod
+def _wav_16k(seconds, rate=16000, channels=1):
+    frames = int(round(seconds * rate))
+    return (b'RIFF' + _struct.pack('<I', 36 + frames * channels * 2) + b'WAVEfmt '
+            + _struct.pack('<IHHIIHH', 16, 1, channels, rate, rate * channels * 2, channels * 2, 16)
+            + b'data' + _struct.pack('<I', frames * channels * 2) + b'\0' * (frames * channels * 2))
+_as.save('fff999aaa000bbb1', _wav_16k(6.0))
+_as.save('ccc888ddd777eee2', _wav_16k(300.0, rate=16000, channels=2))
+_jr2 = _handle('GET', '/api/v1/conversations', '', store=_as, digests=_ds)
+_j2 = {i['session_id']: i for i in _jr2.body.get('items', [])}
+check("journal_duration_from_header", _j2.get('fff999aaa000bbb1', {}).get('duration_s') == 6
+      and _j2.get('ccc888ddd777eee2', {}).get('duration_s') == 300, (_j2.get('fff999aaa000bbb1'), _j2.get('ccc888ddd777eee2')))
+# Мусор вместо WAV не должен ломать список: честный ноль и остальные строки на месте.
+_as.save('bogus0000000001', b'RIFF' + b'\x01' * 4000)
+_jr3 = _handle('GET', '/api/v1/conversations', '', store=_as, digests=_ds)
+_j3 = {i['session_id']: i for i in _jr3.body.get('items', [])}
+check("journal_survives_broken_audio", _jr3.status == 200 and len(_j3) >= 3, (_jr3.status, len(_j3)))
+# «Отправить файл заново»: явная замена accepted, а без просьбы — прежний отказ «уже есть».
+_as.save('eee222fff333aaa4', _wav_16k(4.0))
+_dup = _handle('POST', '/api/v1/sessions', json.dumps({'audio_base64': _b64.b64encode(_wav_16k(2.0)).decode(), 'session_id': 'eee222fff333aaa4'}), store=_as)
+check("upload_repeat_refused", _dup.status == 409 and bytes(_as.read('eee222fff333aaa4') or b'')[:1] == b'R' and len(_as.read('eee222fff333aaa4')) == 4 * 16000 * 2 + 44, getattr(_dup, 'body', None))
+_rep = _handle('POST', '/api/v1/sessions', json.dumps({'audio_base64': _b64.b64encode(_wav_16k(9.0)).decode(), 'session_id': 'eee222fff333aaa4', 'replace': True}), store=_as)
+check("upload_replace_on_request", _rep.status == 200 and len(_as.read('eee222fff333aaa4')) == 9 * 16000 * 2 + 44,
+      (getattr(_rep, 'status', None), len(_as.read('eee222fff333aaa4') or b'')))
 _check_conversations_tmp = _jdir
 # Без диаризации спикера нет: выдуманный «Голос 1» приписывал реплики несуществующему участнику.
 from vvoice.assemble import assemble as _assemble

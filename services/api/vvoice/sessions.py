@@ -1,4 +1,4 @@
-"""Сессии записи: приём аудио с телефона и выдача разбора.
+﻿"""Сессии записи: приём аудио с телефона и выдача разбора.
 
 Зачем отдельный модуль: маршрут приёма — единственное место, где с телефона приходят сотни
 килобайт двоичных данных. Здесь проверяется всё, что можно проверить без базы и без сети:
@@ -62,6 +62,13 @@ def _read_wav_header(data: bytes) -> tuple[int, int, int] | None:
     if channels is None or rate is None or bits is None:
         return None
     return channels, rate, bits
+
+
+def _wav_duration_ms(data: bytes, channels: int, rate: int, bits: int) -> int:
+    """Длительность по заявленным в заголовке параметрам — то же самое, что прочитает плеер."""
+    block = max(1, channels * (bits // 8))
+    frames = max(0, len(data) - 44) // block
+    return int(frames * 1000 / max(1, rate))
 
 
 def _length_matches(data: bytes) -> bool:
@@ -128,7 +135,7 @@ def create_session(raw: dict[str, Any]) -> tuple[int, dict[str, Any], bytes | No
         return 400, {"error": "bad_request", "message": "Неверный идентификатор сессии."}, None
     session = Session(
         session_id=(asked.strip() if isinstance(asked, str) and asked.strip() else digest[:16]),
-        duration_ms=(len(data) - 44) // (BYTES_PER_MS * channels),
+        duration_ms=_wav_duration_ms(data, channels, rate, bits),
         audio_bytes=len(data),
         sha256=digest,
     )
