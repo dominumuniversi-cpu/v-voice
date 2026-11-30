@@ -1592,8 +1592,8 @@ _ap4 = _h("POST", "/api/v1/sessions/aaaaaaaaaaaaaaaa/audio/append",
           streams=_streams)
 check("stream_gap_reported", _ap4.status == 200 and _ap4.body.get("gaps") == 1, _ap4.body)
 # Пропало ровно два куска по 0.5 с: дыра в 2 секунды без звука.
-# Дыру в две секунды закрыл сам пришедший кусок: потерянных байт нет, но дыра посчитана.
-check("stream_gap_bytes_counted", _ap4.body.get("gap_bytes") == 0 and _ap4.body.get("gaps") == 1, _ap4.body)
+# Дыру закрыли тишиной: звук встал на своё место, а пропавшие полсекунды записаны как потеря.
+check("stream_gap_bytes_counted", _ap4.body.get("gap_bytes") == _body_bytes and _ap4.body.get("gaps") == 1, _ap4.body)
 # После дыры звук всё равно пишется: теряется только то, что не дошло.
 check("stream_after_gap_still_writes", _ap4.body.get("written") == 2 * _body_bytes, _ap4.body)
 

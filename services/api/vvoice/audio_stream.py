@@ -121,59 +121,51 @@ class AudioStreams:
             return state
 
     def append(self, session_id: str, pcm: bytes, offset: int) -> dict[str, Any]:
-        """Дописывает кусок. offset — сколько байт телефон уже отправил ДО этого куска."""
+        """Дописывает кусок. offset — сколько байт звука телефон уже отправил ДО этого куска.
+
+        Три случая, и все три должны кончиться одинаково: звук стоит на своём месте во времени.
+        Дыра (кусок пришёл позже, чем должен) закрывается тишиной — иначе все следующие реплики
+        съедут; повтор (кусок уже есть) не пишется второй раз; перекрытие пишется только хвостом.
+        """
         state = self.start(session_id)
         with self._lock:
-            written = 0
             if offset < 0:
                 # Отрицательное смещение не бывает осмысленным: это испорченный запрос.
                 raise ValueError("offset")
-            if offset > state.received:
-                # Дыра: часть звука до сервера не дошла (обрыв ровно посреди потока).
-                # Кусок всё равно пишем НА ЕГО МЕСТО, а промежуток заполняем тишиной. Иначе звук
-                # встанет раньше, чем звучал, и все следующие реплики съедут во времени.
-                hole = offset - state.received
-                if len(pcm) > hole:
-                    # Дыру, которую этот же кусок и закрывает, заполняем всегда: без неё звук
-                    # встанет не на своё место. Настоящую пропажу (кусок короче дыры) — только
-                    # в разумных пределах: растягивать час тишины в файл незачем.
-                    filler = b"\x00\x00" * (hole // 2)
-                    with open(state.path, "ab") as handle:
-                        handle.write(filler)
-                        handle.flush()
-                        os.fsync(handle.fileno())
-                    state.received += len(filler)
-                elif hole < _MAX_FILL:
-                    with open(state.path, "ab") as handle:
-                        handle.write(b"\x00\x00" * (hole // 2))
-                        handle.flush()
-                        os.fsync(handle.fileno())
-                    state.received += (hole // 2) * 2
-                state.gap_bytes += max(0, offset - state.received)
-                state.gaps += 1
-            elif offset + len(pcm) <= state.received:
+            if offset + len(pcm) <= state.received:
                 # Кусок целиком уже есть: повтор после сбоя сети. Второй раз те же слова не пишем.
                 state.dropped += len(pcm)
                 return self._answer(state, written=0, gap=0)
-            else:
-                # Перекрытие: пишем только то, чего ещё нет.
-                skip = max(0, state.received - offset)
-                pcm = pcm[skip:]
-            if not pcm:
+            need = HEADER_SIZE + offset
+            have = state.path.stat().st_size
+            if need > have:
+                # Дыра: часть звука до сервера не дошла. Закрываем её тишиной — кусок встанет
+                # ровно на своё место. Огромную дыру не растягиваем: файл забивается дыркой,
+                # и звук после неё уже не к чему привязать по времени, но пишем всё равно.
+                hole = need - have
+                state.gap_bytes += hole
+                state.gaps += 1
+                if hole <= _MAX_FILL:
+                    with open(state.path, "ab") as handle:
+                        handle.write(b"\x00" * hole)
+                        handle.flush()
+                        os.fsync(handle.fileno())
+            skip = max(0, state.received - offset) if offset <= state.received else 0
+            body = pcm[skip:]
+            if not body:
                 return self._answer(state, written=0, gap=0)
             # Место проверяем здесь, а не только на входе: пока идёт встреча, диск может кончиться,
             # и тогда кусок должен вернуться человеку отказом, а не оборвать запись наполовину.
             free = self.free_bytes()
-            if free < len(pcm):
+            if free is not None and free < len(body):
                 raise NoSpace(free)
             with open(state.path, "ab") as handle:
-                handle.write(pcm)
+                handle.write(body)
                 handle.flush()
                 # Сразу на диск: телефон может исчезнуть, а мы обязаны отдать то, что уже слышали.
                 os.fsync(handle.fileno())
-            state.received += len(pcm)
-            written = len(pcm)
-            return self._answer(state, written=written, gap=max(0, offset - state.received + written))
+            state.received = offset + len(pcm)
+            return self._answer(state, written=len(body), gap=0)
 
     def _answer(self, state: StreamState, *, written: int, gap: int) -> dict[str, Any]:
         return {

@@ -138,7 +138,8 @@ class _ListenScreenState extends State<ListenScreen> {
       if (mounted) setState(() => _uploading = true);
       // Смотрим на РЕЗУЛЬТАТ догона, а не на «последняя ошибка пуста»: неудачная отправка
       // тоже очищает поле, и запись без недоставленного хвоста удалили бы с телефона молча.
-      final caughtUp = await _pumpRecordingAudio(api);
+      await _waitForSync();
+      final caughtUp = await _pumpRecordingAudio(api, force: true);
       if (mounted) setState(() => _uploading = false);
       if (caughtUp) {
         await api.finishRecordingAudio(liveId);
@@ -163,14 +164,15 @@ class _ListenScreenState extends State<ListenScreen> {
     }
     // Куски не доехали целиком (место на сервере или долгий обрыв). Файл пробуем дослать одним
     // запросом под тем же идентификатором: «такая запись уже есть» — это успех, а не отказ.
-    if (path.isNotEmpty) {
+    if (liveId != null && path.isNotEmpty) {
       try {
         final bytes = await readFileBytes(path);
-        await api.uploadSession(bytes, sessionId: liveId);
+        // 409 «уже есть» — это не отказ: звук уже лежит на сервере под этим же id.
+        await api.uploadSession(bytes, sessionId: liveId, tolerateExisting: true);
       } catch (_) {
         // Не вышло и так — о разборе скажем словами ниже, а не оставим человека в догадках.
       }
-      final started = await api.startAnalysis(liveId!);
+      final started = await api.startAnalysis(liveId);
       if (!started && mounted) widget.controller.lastError = api.lastAnalysisProblem;
       if (!mounted) return;
       final ready = await Navigator.of(context).push<bool>(
@@ -179,8 +181,8 @@ class _ListenScreenState extends State<ListenScreen> {
       if (ready == true) await deleteRecording(path);
       return;
     }
-    _sessionId = liveId;
-    if (_sessionId == null && path.isEmpty) {
+    _sessionId = null;
+    if (path.isEmpty) {
       // Записи нет — экран разбора сам объяснит, чего не хватает, без выдумок.
       if (!mounted) return;
       await Navigator.of(context).push(
@@ -272,8 +274,10 @@ class _ListenScreenState extends State<ListenScreen> {
   /// по ходу записи: каждый следующий — только то, чего сервер ещё не имеет. Связь пропала —
   /// догон повторится, а запись на телефоне тем временем продолжается.
   /// Возвращает true, если весь звук записи на сервере (или догонять нечего).
-  Future<bool> _pumpRecordingAudio(ApiClient api) async {
-    if (_syncingAudio) return true;
+  Future<bool> _pumpRecordingAudio(ApiClient api, {bool force = false}) async {
+    // Сейчас догоняет другой проход — значит результата ещё нет: true здесь значило бы
+    // «весь звук на сервере» и позволило бы открыть разбор по неполной записи.
+    if (_syncingAudio && !force) return false;
     final path = widget.controller.lastSavedPath;
     if (path.isEmpty) return true;
     _syncingAudio = true;
@@ -314,6 +318,15 @@ class _ListenScreenState extends State<ListenScreen> {
       return true;
     } finally {
       _syncingAudio = false;
+    }
+  }
+
+  /// Ждёт, пока завершится идущий догон (не дольше нескольких секунд).
+  Future<void> _waitForSync() async {
+    var waited = 0;
+    while (_syncingAudio && waited < 15000) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      waited += 100;
     }
   }
 

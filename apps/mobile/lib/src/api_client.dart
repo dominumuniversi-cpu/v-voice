@@ -59,6 +59,11 @@ class ApiClient {
       headers: _headers,
     );
     final data = _safeDecode(body);
+    if (code == 409 && tolerateExisting) {
+      // Уже на сервере — это успех: разбирать можно прямо эту сессию.
+      final kept = (data['session_id'] ?? sessionId ?? '').toString();
+      return kept.isEmpty ? null : kept;
+    }
     if (code != 200) {
       final message = (data['message'] ?? '').toString();
       return ExportResult(0, 0, 0, message.isNotEmpty ? message : 'Сервер ответил кодом ' + code.toString() + '.');
@@ -260,7 +265,9 @@ class ApiClient {
   /// Почему base64: транспорт уже проверен на JSON-путях, и отдельный двоичный протокол
   /// означал бы ещё один непроверенный кусок. Цена — примерно треть лишнего объёма, которую
   /// платим только в момент загрузки.
-  Future<String?> uploadSession(List<int> audioBytes, {String? sessionId}) async {
+  /// tolerateExisting — «такой разговор уже есть» (409) считать успехом: звук уже лежит
+  /// на сервере под этим id, и повтор после обрыва не должен выглядеть отказом.
+  Future<String?> uploadSession(List<int> audioBytes, {String? sessionId, bool tolerateExisting = false}) async {
     // sessionId задан — дозаписываем звук в сессию, открытую под живой текст. Без этого
     // у живой встречи не было файла, и разбор отвечал «записи нет».
     lastUploadProblem = '';
