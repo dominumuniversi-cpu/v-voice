@@ -132,6 +132,7 @@ class AudioStreams:
             if offset < 0:
                 # Отрицательное смещение не бывает осмысленным: это испорченный запрос.
                 raise ValueError("offset")
+            state.received = max(0, state.path.stat().st_size - HEADER_SIZE)
             if offset + len(pcm) <= state.received:
                 # Кусок целиком уже есть: повтор после сбоя сети. Второй раз те же слова не пишем.
                 state.dropped += len(pcm)
@@ -159,12 +160,23 @@ class AudioStreams:
             free = self.free_bytes()
             if free is not None and free < len(body):
                 raise NoSpace(free)
-            with open(state.path, "ab") as handle:
-                handle.write(body)
-                handle.flush()
-                # Сразу на диск: телефон может исчезнуть, а мы обязаны отдать то, что уже слышали.
-                os.fsync(handle.fileno())
-            state.received = offset + len(pcm)
+            if need > state.path.stat().st_size:
+                # Файл короче смещения (огромная дыра, тишиной не заливали): пишем ровно
+                # по смещению, чтобы звук не съехал во времени. Место между — пустое.
+                with open(state.path, "r+b") as handle:
+                    handle.seek(need)
+                    handle.write(body)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            else:
+                with open(state.path, "ab") as handle:
+                    handle.write(body)
+                    handle.flush()
+                    # Сразу на диск: телефон может исчезнуть, а мы обязаны отдать то, что уже слышали.
+                    os.fsync(handle.fileno())
+            # Состояние ведём по НАСТОЯЩЕМУ размеру файла, а не по сумме кусков: иначе
+            # незаписанное место снова выглядело бы дырой и потеря двоилась.
+            state.received = max(0, state.path.stat().st_size - HEADER_SIZE)
             return self._answer(state, written=len(body), gap=0)
 
     def _answer(self, state: StreamState, *, written: int, gap: int) -> dict[str, Any]:

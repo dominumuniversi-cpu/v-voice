@@ -1698,6 +1698,21 @@ _gp_data = (Path(_td) / "hhhhhhhhhhhhhhhh.wav").read_bytes()[HEADER_SIZE:]
 check("stream_gap_silence_in_middle", _gp_data[1000:2000] == b"\x00" * 1000, len(_gp_data))
 check("stream_gap_late_chunk_in_place", _gp_data[2000:3000] == b"\x09\x09" * 500)
 
+# Огромный пропуск (больше десяти минут) тишиной не заливаем, но звук пишем на его место,
+# а следующий кусок не должен считаться новой дырой.
+_hg = _AS(_td)
+_hg.start("iiiiiiiiiiiiiiii")
+_hg.append("iiiiiiiiiiiiiiii", b"\x01" * 400, 0)
+_hg_huge = _hg.append("iiiiiiiiiiiiiiii", b"\x02" * 400, 32000 * 3600)
+check("stream_huge_gap_counted_once", _hg_huge.get("gaps") == 1, _hg_huge)
+check("stream_huge_gap_bytes_once", _hg_huge.get("gap_bytes") == 32000 * 3600 - 400, _hg_huge)
+_hg_next = _hg.append("iiiiiiiiiiiiiiii", b"\x03" * 400, 32000 * 3600 + 400)
+check("stream_after_huge_gap_no_new_gap", _hg_next.get("gaps") == 1, _hg_next)
+check("stream_after_huge_gap_received", _hg_next.get("received") == 32000 * 3600 + 800, _hg_next)
+_hg_file = Path(_td) / "iiiiiiiiiiiiiiii.wav"
+check("stream_huge_gap_file_size", _hg_file.stat().st_size == HEADER_SIZE + 32000 * 3600 + 800,
+      _hg_file.stat().st_size)
+
 # Европейский повтор: телефон переотправил уже принятый кусок целиком — второй раз не пишем.
 _eu = _AS(_td)
 _eu.start("dddddddddddddddd")

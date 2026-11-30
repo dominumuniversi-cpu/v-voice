@@ -280,6 +280,12 @@ class ApiClient {
     if (sessionId != null && sessionId.isNotEmpty) payload['session_id'] = sessionId;
     final (code, body) = await transport.post('/api/v1/sessions', payload, headers: _headers);
     final data = _safeDecode(body);
+    if (code == 409 && tolerateExisting) {
+      // «Такой разговор уже есть» — это не отказ: звук уже на сервере под этим же id,
+      // и повторная отправка после обрыва не должна выглядеть ошибкой.
+      final kept = (data['session_id'] ?? sessionId ?? '').toString();
+      return kept.isEmpty ? null : kept;
+    }
     if (code != 200) {
       final message = (data['message'] ?? '').toString();
       lastUploadProblem = message.isNotEmpty ? message : 'Сервер ответил кодом ' + code.toString() + '.';
