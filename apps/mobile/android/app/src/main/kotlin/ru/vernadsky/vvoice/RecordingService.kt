@@ -107,6 +107,18 @@ class RecordingService : Service() {
     private var syncWake = false
     /** Какая цифра уже стоит в уведомлении: лишние перерисовки — мигание в шторке. */
     private var shownOffset = 0L
+    /// В шторке стоит предупреждение «микрофон занят»: цифра догона его не затирает.
+    @Volatile
+    private var noticeLocked = false
+    /// Служба уже в foreground: до этого уведомление трогать нельзя (см. updateNotice).
+    private var foreground = false
+    /// Поколение «Стоп»: пока не сменилось, ждать догон и гасить службу нужно только одному.
+    private var stopTicket = 0
+    /// Последняя приёмная сессия этой записи: перезапуск догона начинается с «всё на сервере»,
+    /// если именно она уже целиком принята. Чужая сессия (прошлая запись) сюда не подходит.
+    private var lastAccepted = ""
+    /// Номер последнего onStartCommand: stopSelf(startId) не гасит службу, которую уже перезапустили.
+    private var lastStartId = 0
     // Старые записи обходим по одной за проход и не повторяем те же файлы.
     private var backlogDone = false
     private val backlogTried = HashSet<String>()
@@ -122,12 +134,19 @@ class RecordingService : Service() {
         // Перезапуск системой после гибели процесса приходит с null intent. Писать в этом случае
         // нельзя: человек запись не возобновлял, согласия на новую запись нет, а старый файл уже
         // закрыт. Честный выход; сохранившийся звук восстановит разбор при следующем открытии.
+        lastStartId = startId
+        // Служба жива, даже если запись уже остановлена и догон ещё идёт: по этому признаку
+        // «Стоп» знает, что будить нужно (см. RecordingChannel.sendAction).
+        isAlive = true
         if (intent == null) {
             stopSelf()
             return START_NOT_STICKY
         }
         when (intent.action) {
-            ACTION_STOP -> { finishAndStop(); return START_NOT_STICKY }
+            // FinishAndStop сам погасит службу, когда остаток уедет. Служба могла быть ещё не
+            // в foreground (старт не успел) — «Стоп» без этого вылетел бы: старт из фона обязует
+            // показать уведомление. Поток ожидания не держит главный поток.
+            ACTION_STOP -> { startForegroundIfNeeded(); finishAndStop(); return START_NOT_STICKY }
             // Перевыпускаем уведомление: иначе кнопка в шторке навсегда осталась бы «Пауза»,
             // даже когда запись уже идёт.
             ACTION_PAUSE -> { paused = true; stopPhoneRecognition(); RecordingChannel.emitState("paused"); startForegroundWithNotification(); return START_STICKY }
@@ -170,35 +189,18 @@ class RecordingService : Service() {
         )
         nm.createNotificationChannel(channel)
 
-        val open = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-        val stop = PendingIntent.getService(
-            this, 1, Intent(this, RecordingService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-
-        // Пауза прямо из шторки: экран телефона может быть заблокирован, а человеку нужно встать
-        // на паузу сейчас. Без этой кнопки единственный путь — разблокировать и открыть приложение.
-        val pause = PendingIntent.getService(
-            this, 2, Intent(this, RecordingService::class.java).setAction(
-                if (paused) ACTION_RESUME else ACTION_PAUSE
-            ),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-
-        // Второй строкой — сколько звука уже на сервере: это единственная честная цифра,
-        // когда телефон в кармане, а экран погашен.
-        val onServer = if (RecordingLink.offset > 0L && syncClosed) RecordingLink.offset else syncOffset
+        // Кнопка «Стоп» обязательна: телефон в кармане, и остановить запись иначе нечем.
+        // Пауза — по той же причине. Второй строкой — сколько звука уже на сервере: это
+        // единственная честная цифра, когда телефон в кармане, а экран погашен.
+        val accepted = serverText()
         val notification: Notification = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle(getString(R.string.recording_title))
-            .setContentText(if (onServer > 0L) onServerText(onServer) else getString(R.string.recording_text))
+            .setContentText(if (accepted != RUNNING_TEXT) accepted else getString(R.string.recording_text))
             .setSmallIcon(R.drawable.ic_launcher)
             .setOngoing(true)
-            .setContentIntent(open)
-            .addAction(Notification.Action.Builder(null, getString(if (paused) R.string.resume else R.string.pause_label), pause).build())
-            .addAction(Notification.Action.Builder(null, getString(R.string.stop), stop).build())
+            .setContentIntent(openIntent())
+            .addAction(Notification.Action.Builder(null, getString(if (paused) R.string.resume else R.string.pause_label), pauseIntent()).build())
+            .addAction(Notification.Action.Builder(null, getString(R.string.stop), stopIntent()).build())
             .build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -208,6 +210,48 @@ class RecordingService : Service() {
             )
         } else {
             startForeground(NOTIF_ID, notification)
+        }
+        foreground = true
+    }
+
+    /** Загрузка звука ещё идёт: приём открыт, а закрыт ещё не он. */
+    private fun stillSending(): Boolean = syncOffset > 0L && !syncClosed
+
+    /// Обязательный startForeground, если служба его ещё не сделала.
+    ///
+    /// Зачем: каждое «Стоп» и «Пауза» из Dart идёт через startForegroundService. Пять секунд без
+    /// startForeground — и система гасит службу с вылетом приложения (Android 12+ бросает
+    /// ForegroundServiceDidNotStartInTimeException). А на Android 14 службу с типом microphone,
+    /// запущенную из фона, система не даст поднять вовсе: тогда честно говорим экрану «нельзя»,
+    /// но сначала сохраняем то, что уже записано, — звук терять нельзя даже при отказе платформы.
+    private fun startForegroundIfNeeded() {
+        if (foreground) return
+        // Микрофон службе здесь уже не нужен: запись остановлена, досылается готовый звук.
+        // Поэтому только dataSync — это единственный тип, который в фоне (Android 15+)
+        // система ещё может разрешить, если приложению выдали исключение для догона.
+        val blankNotice = !stillSending()
+        val type = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        try {
+            val notice = Notification.Builder(this, CHANNEL_ID)
+                .setContentTitle(getString(R.string.recording_title))
+                .setContentText(serverText())
+                .setSmallIcon(R.drawable.ic_launcher)
+                .setOngoing(true)
+                .build()
+            startForeground(NOTIF_ID, notice, type)
+            foreground = true
+            if (blankNotice) {
+                // Досылать нечего — и висящее уведомление о записи было бы ложью. Оно мешает
+                // выходить из foreground: сначала выходим из службы, потом гасим уведомление.
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                foreground = false
+            }
+        } catch (e: Exception) {
+            // Система не пустила в foreground: у службы 5 секунд, и уведомление показать нечем.
+            // Поэтому запись сразу закрываем и гасим службу — без исключения на главном потоке.
+            Log.w(TAG, "stop из фона не разрешён системой: " + e.message)
+            runCatching { stopRecording() }
+            stopSelf(lastStartId)
         }
     }
 
@@ -221,29 +265,50 @@ class RecordingService : Service() {
             SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minBuf * 4
         )
         if (record.state != AudioRecord.STATE_INITIALIZED) {
+            // Микрофона нет — файла не будет: прошлая запись не должна подменить это имя.
+            currentFile = null
             RecordingChannel.emitError("mic_unavailable")
             stopSelf()
             return
         }
 
-        // Имя по времени старта: вторая запись не должна затирать первую.
-        val file = RecordingPaths.newRecordingFile(this)
-        currentFile = file
-        writer = FileOutputStream(file)
-        writer?.write(WavHeader.empty(SAMPLE_RATE))
-        // Место на телефоне — до начала записи и по ходу: час разговора это ~115 МБ,
-        // и узнать о нехватке лучше заранее, чем на середине совещания.
-        emitFreeSpace()
-
         running = true
         isRunning = true
+        // «Стоп» в прошлой сессии уже отработал: новый старт — новый счёт поколений.
+        stopTicket += 1
+        // Заводя НОВУЮ запись, сразу говорим догону «прошлой вести не отдавай». Иначе его
+        // следующий проход увидел бы recordingClosed от прошлой записи и закрыл приём новой
+        // на первом же куске: остальной разговор остался бы на телефоне молча.
         RecordingLink.recordingClosed = false
         RecordingLink.forgetAccepted()
         RecordingLink.session = ""
         RecordingLink.offset = 0
         syncSession = null
         syncOffset = 0
+        shownOffset = 0
         syncClosed = false
+        RecordingLink.currentPath = ""
+
+        // Имя по времени старта: вторая запись не должна затирать первую.
+        val file = RecordingPaths.newRecordingFile(this)
+        // Файл знает о себе сам: если writer не откроется, в stopRecording не подменится
+        // чужое имя («rec-unknown.wav»).
+        currentFile = file
+        stopPhoneRecognition() // прошлый распознаватель держал бы микрофон
+        writer = try { FileOutputStream(file) } catch (e: Exception) {
+            // Место кончилось ещё до первого куска: говорим экрану прямо, а служба гаснет.
+            Log.w(TAG, "файл записи не открылся: " + e.message)
+            try { record.release() } catch (e2: Exception) { Log.w(TAG, "release: " + e2.message) }
+            RecordingChannel.emitError("disk_full")
+            stopRecording()
+            stopSelf(lastStartId)
+            return
+        }
+        writer?.write(WavHeader.empty(SAMPLE_RATE))
+        // Место на телефоне — до начала записи и по ходу: час разговора это ~115 МБ,
+        // и узнать о нехватке лучше заранее, чем на середине совещания.
+        emitFreeSpace()
+
         startedAtMs = System.currentTimeMillis()
         record.startRecording()
         recorder = record
@@ -271,8 +336,12 @@ class RecordingService : Service() {
                         writer?.write(buf, 0, read)
                         writer?.flush()
                     } catch (e: java.io.IOException) {
+                        // stopRecording из ЭТОГО потока пытался бы join самого себя — таймаут в секунду.
+                        // Поэтому: снимаем флаг, просим службу гаситься, а полное закрытие
+                        // записи делает главный поток в onDestroy (stopRecording идемпотентен).
                         RecordingChannel.emitError("disk_full")
-                        stopRecording()
+                        running = false
+                        stopSelf(lastStartId)
                         break
                     }
                     // Уровень считаем здесь, где данные уже в руках: отдельный опрос не нужен,
@@ -419,14 +488,25 @@ class RecordingService : Service() {
         recognizer = null
     }
 
+    /// Останавливает запись и отчитывается экрану одним «saved».
+    ///
+    /// Повторный вызов безопасен и НИЧЕГО не повторяет: второго «saved» экран не увидит
+    /// (иначе файл разбора подменился бы на «rec-unknown.wav»), а запись без записи не заводится.
     private fun stopRecording() {
-        stopPhoneRecognition()
-        releaseWakeLock()
-        // Сначала «запись окончена» для догона: его последний проход закроет приём.
+        // Флаг записи снимаем первым делом: по нему «Стоп» знает, что останавливать уже нечего,
+        // а поток чтения выходит из своего цикла, не трогая закрытый writer.
+        // Службу гасим только тогда, когда это ТОТ ЖЕ вызов, а не «Стоп» из прошлой сессии:
+        // страховка от «startForegroundService без startForeground в 5 секунд».
+        val stopId = if (stopTicket == 0) lastStartId else null
+        val wasRunning = running
         running = false
         isRunning = false
         synchronized(syncLock) { syncWake = true; (syncLock as Object).notifyAll() }
+        if (!wasRunning && currentFile == null) return
+        stopPhoneRecognition()
+        releaseWakeLock()
         worker?.join(1_000)
+        worker = null
         recorder?.let {
             try { it.stop() } catch (e: IllegalStateException) { Log.w(TAG, "stop: " + e.message) }
             it.release()
@@ -434,21 +514,42 @@ class RecordingService : Service() {
         recorder = null
         writer?.close()
         writer = null
-        // Финализируем WAV-заголовок, чтобы файл читался любым плеером/фоновым процессором.
-        val dir = RecordingPaths.sessionDir(this)
-        val file = currentFile ?: File(dir, "rec-unknown.wav")
-        RecordingPaths.finalizeWav(file, SAMPLE_RATE)
-        RecordingChannel.emitState("stopped")
-        // Путь нужен наверху: без него экран разбора не знает, какую запись отправлять на сервер.
-        val durationMs = if (file.exists()) (file.length() / 32L) else 0L
-        RecordingChannel.emitSaved(file.absolutePath, durationMs)
-        // Запись окончена, а куски могли ещё не уехать (экран был заблокирован). Даём догону
-        // последний проход — не больше десяти секунд: человек ждёт разбор, а не диск.
-        // Файл дописан: догон больше не ждёт «а вдруг вырастет» и закроет приём сам.
-        // Ждать его здесь нельзя: stopRecording идёт на главном потоке службы, и ожидание
+        // Файл дописан — значит догону больше нечего ждать «а вдруг вырастет»: он закроет приём.
+        // Флаг ставим ДО сообщения экрану. Экран на «stopped» сразу опрашивает acceptedSession(),
+        // и при обратном порядке (сначала событие, потом флаг) застал бы запись ещё открытой.
+        // Ждать здесь сам догон нельзя: stopRecording идёт на главном потоке службы, и ожидание
         // заблокировало бы «Стоп» в уведомлении до таймаута сети — система убила бы службу.
+        // Ожидание живёт в finishAndStop (отдельный поток) и в onDestroy.
         RecordingLink.recordingClosed = true
         synchronized(syncLock) { syncWake = true; (syncLock as Object).notifyAll() }
+        // Без файла записи отчитываться не о чем: службу погасили, не начав запись.
+        val done = currentFile ?: return
+        // Повторный вызов при закрытой службе сюда не доходит — второго «saved» не будет.
+        currentFile = null
+        // Финализируем WAV-заголовок, чтобы файл читался любым плеером/фоновым процессором.
+        RecordingPaths.finalizeWav(done, SAMPLE_RATE)
+        RecordingChannel.emitState("stopped")
+        // Путь нужен наверху: без него экран разбора не знает, какую запись отправлять на сервер.
+        val durationMs = if (done.exists()) (done.length() / 32L) else 0L
+        RecordingChannel.emitSaved(done.absolutePath, durationMs)
+        // startForegroundService без startForeground в 5 секунд — вылет: гасимся явно,
+        // если к этому времени служба в foreground ещё не встала (догон идёт — не мешаем).
+        val settling = syncOffset > 0L && !syncClosed && syncThread?.isAlive == true
+        if (stopId != null && !foreground && !settling) stopSelf(stopId)
+    }
+
+    /// Ждёт, пока догон закроет приём, но не дольше `limitMs`. true — приём закрыт.
+    ///
+    /// Вызывать только из отдельного потока: у главного есть дела поважнее, чем ждать сеть.
+    private fun awaitSyncClosed(limitMs: Long): Boolean {
+        val deadline = System.currentTimeMillis() + limitMs
+        while (System.currentTimeMillis() < deadline) {
+            if (syncClosed) return true
+            // Поток догона уже ушёл, а приём не закрыт — ждать некого.
+            if (syncThread?.isAlive != true) return syncClosed
+            try { Thread.sleep(200) } catch (e: InterruptedException) { return syncClosed }
+        }
+        return syncClosed
     }
 
     /**
@@ -481,9 +582,11 @@ class RecordingService : Service() {
                     if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
                         voiceLost = true
                         RecordingChannel.emitError("audio_focus_lost")
+                        noticeLocked = true
                         updateNotice(LOST_TEXT)
                     } else if (change == AudioManager.AUDIOFOCUS_GAIN && voiceLost) {
                         voiceLost = false
+                        noticeLocked = false
                         updateNotice(RUNNING_TEXT)
                     }
                 }
@@ -496,14 +599,40 @@ class RecordingService : Service() {
         }
     }
 
-    /// «на сервере 12:34» — та же цифра, что показывает экран.
+    /// «на сервере 12:34» — та же цифра, что показывает экран (main.dart, _mmss без ведущего нуля).
+    ///
+    /// Формат собираем руками, а не String.format: формат зависит от локали телефона, и в русской
+    /// «12:34» пришлось бы защищать от других цифр ради двух чисел из двух байтов.
     private fun onServerText(bytes: Long): String {
-        val seconds = bytes / 32000L
-        return "на сервере " + String.format("%d:%02d", seconds / 60, seconds % 60)
+        val seconds = (bytes / 32000L).coerceAtLeast(0L)
+        val min = seconds / 60
+        val sec = seconds % 60
+        return "на сервере " + min + ":" + (if (sec < 10) "0" else "") + sec
+    }
+
+    /// Цифра для уведомления: сколько звука сервер УЖЕ принял по этой записи.
+    ///
+    /// Считаем от настоящего принятого объёма, а не по «последнему проходу»: у прошлой записи
+    /// он другой, и цифра с чужого разговора в шторке хуже, чем никакой.
+    private fun serverText(): String {
+        val now = RecordingLink.offset
+        // Файл записи с WAV-заголовком, а объём сервера считает по звуку: 44 байта заголовка
+        // не должны выглядеть первой секундой речи.
+        val accepted = (now - WAV_HEADER_BYTES).coerceAtLeast(0L)
+        if (accepted <= 0L) return RUNNING_TEXT
+        // «Уже» — только пока запись идёт и приём открыт: после «Стоп» в шторке просто цифра.
+        val prefix = if (!RecordingLink.recordingClosed) "на сервере уже" else "на сервере"
+        return prefix + onServerText(accepted).removePrefix("на сервере")
     }
 
     /** Меняет текст постоянного уведомления, не трогая состояние записи. */
     private fun updateNotice(text: String) {
+        // До startForeground служебное уведомление не наше: NotificationManager.show() на Android 13+
+        // отказывает (ForegroundServiceDidNotStartInTimeException убивает службу), а на старых —
+        // просто молчит. Поэтому только после старта в foreground.
+        if (!foreground) return
+        // «Микрофон занят звонком» важнее цифры: пока запись не вернула фокус, цифру не ставим.
+        if (noticeLocked && text != LOST_TEXT) return
         try {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val notification = Notification.Builder(this, CHANNEL_ID)
@@ -511,6 +640,11 @@ class RecordingService : Service() {
                 .setContentText(text)
                 .setSmallIcon(R.drawable.ic_launcher)
                 .setOngoing(true)
+                // Кнопки те же, что в постоянной шторке: иначе очередное обновление молча стёрло бы
+                // «Стоп» и «Паузу», а телефона в кармане не достать, чтобы остановить запись.
+                .setContentIntent(openIntent())
+                .addAction(Notification.Action.Builder(null, getString(if (paused) R.string.resume else R.string.pause_label), pauseIntent()).build())
+                .addAction(Notification.Action.Builder(null, getString(R.string.stop), stopIntent()).build())
                 .build()
             nm.notify(NOTIF_ID, notification)
         } catch (e: Exception) {
@@ -518,10 +652,50 @@ class RecordingService : Service() {
         }
     }
 
+    private fun openIntent(): PendingIntent = PendingIntent.getActivity(
+        this, 0, Intent(this, MainActivity::class.java),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+    )
+
+    private fun stopIntent(): PendingIntent = PendingIntent.getService(
+        this, 1, Intent(this, RecordingService::class.java).setAction(ACTION_STOP),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+    )
+
+    private fun pauseIntent(): PendingIntent = PendingIntent.getService(
+        this, 2, Intent(this, RecordingService::class.java).setAction(
+            if (paused) ACTION_RESUME else ACTION_PAUSE
+        ),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+    )
+
     override fun onDestroy() {
+        isAlive = false
+        // Службу могли погасить и мимо «Стоп» (койка/система/откат): остаток звука получает
+        // те же две минуты, что и при «Стоп», иначе последний разговор терялся молча.
+        // Ждём в отдельном потоке, чтобы не держать главный поток дольше таймаута сервиса.
+        // Ссылку берём до stopRecording: поток догона к концу цикла пишет в поле null.
+        val drain = syncThread
+        // Повторный stopRecording ничего не повторяет: второго «saved» экран не получит,
+        // а разговор, уже уехавший на сервер, не закрывается вторым «finish».
+        val already = syncClosed
+        runCatching { stopRecording() }
+        // Ждём и правда досылаем: без этого потока догон оставался единственным, и когда
+        // тот получал InterruptedException/выходил, хвост в 120 с никто не забирал.
+        // Приём уже закрыт (syncClosed) — второй finish не нужен, ждать нечего.
+        if (drain != null && !already) {
+            val path = RecordingLink.currentPath
+            val api = apiBase()
+            Thread {
+                // Последний шанс: проход по уже закрытому файлу — до самого конца.
+                if (api != null && path.isNotEmpty() && !syncClosed) {
+                    runCatching { syncPass(path) }
+                }
+                val closed = awaitSyncClosed(STOP_GRACE_MS)
+                Log.i(TAG, if (closed) "перед гибелью службы остаток дослан" else "остаток не дослан — файл на телефоне")
+            }.start()
+        }
         abandonFocus()
-        stopRecording()
-        releaseWakeLock()
         super.onDestroy()
     }
 
@@ -590,8 +764,9 @@ class RecordingService : Service() {
         if (started.code in 400..499) return true
         if (started.code != 200) return false
         var offset = JSONObject(started.body).optLong("offset", 0L)
-        while (offset < size) {
-            val chunk = readRange(source, offset, SYNC_CHUNK_BYTES)
+        val header = if (size >= WAV_HEADER_BYTES) WAV_HEADER_BYTES else 0L
+        while (offset + header < size) {
+            val chunk = readRange(source, header + offset, SYNC_CHUNK_BYTES)
             if (chunk.isEmpty()) break
             val body = JSONObject()
                 .put("pcm_base64", android.util.Base64.encodeToString(chunk, android.util.Base64.NO_WRAP))
@@ -604,7 +779,7 @@ class RecordingService : Service() {
             offset = JSONObject(sent.body).optLong("received", offset + chunk.size)
             size = source.length()
         }
-        if (offset < size) return false
+        if (offset + header < size) return false
         val finished = postJson(api + "/api/v1/sessions/" + session + "/audio/finish", "{}")
         if (finished.code != 200 && finished.code != 409) {
             // Сервер не подтвердил закрытие — считаем, что звук не доставлен, и повторим позже.
@@ -624,6 +799,12 @@ class RecordingService : Service() {
     private fun startSync() {
         syncWanted = true
         RecordingLink.currentPath = currentFile?.absolutePath ?: ""
+        val previous = syncThread
+        // Прежний поток мог уже пройти цикл и как раз выходит: не дожидаясь, мы завели бы
+        // второй догон, и оба писали бы в syncOffset. Ждём его выхода, не дольше секунды.
+        if (previous != null && previous.isAlive) {
+            if (previous !== Thread.currentThread()) runCatching { previous.join(1_000) }
+        }
         if (syncThread?.isAlive == true) return
         syncThread = Thread { syncLoop() }.also { it.start() }
     }
@@ -635,7 +816,13 @@ class RecordingService : Service() {
     /// двадцатью секундами, в которые звук последней минуты никого не ждёт.
     private fun syncLoop() {
         while (syncWanted) {
-            if (RecordingLink.accepted(syncSession)) { syncClosed = true; break }
+            // «Всё на сервере» — только про сессию ЭТОЙ записи: id в RecordingLink переживает
+            // падение процесса, и чужая принятая сессия закрыла бы догон новой записи сразу.
+            val current = syncSession
+            if (current != null && current.isNotEmpty() && (current == lastAccepted || RecordingLink.accepted(current))) {
+                syncClosed = true
+                break
+            }
             val file = currentFile
             val path = file?.absolutePath ?: ""
             if (path.isNotEmpty() && !syncClosed) {
@@ -647,13 +834,20 @@ class RecordingService : Service() {
                 }
             }
             // Старые записи — только когда текущая дослана до конца: пока идёт разговор,
-            // слот догона принадлежит ему, а не архиву.
-            if (!backlogDone && !RecordingLink.recordingClosed && syncClosed) {
+            // слот догона принадлежит ему, а не архиву. И только когда приём УЖЕ открыт:
+            // иначе архив занимал бы слот первого прохода, и текущий разговор каждые 20 секунд
+            // начинал бы догон заново — по старой записи на проход.
+            if (!backlogDone && !RecordingLink.recordingClosed && syncClosed && syncOffset > 0L) {
                 RecordingLink.currentPath = currentFile?.absolutePath ?: ""
                 try { syncBacklog() } catch (e: Exception) { Log.i(TAG, "догон старых записей: " + e.message) }
             }
-            // «Стоп» нажат и файл дописан: делаем последний проход — он обязан унести остаток
-            // и закрыть приём — и только потом выходим.
+            // Свежая цифра в шторке — до проверки «Стоп»: после последнего прохода она тоже важна.
+            if (RecordingLink.offset != shownOffset) {
+                shownOffset = RecordingLink.offset
+                noticeLocked = voiceLost
+                runCatching { updateNotice(serverText()) }
+            }
+            // «Стоп» нажат и файл дописан: последний проход обязан унести остаток и закрыть приём.
             if (RecordingLink.recordingClosed) {
                 if (!syncClosed && path.isNotEmpty()) {
                     try {
@@ -662,11 +856,18 @@ class RecordingService : Service() {
                         Log.i(TAG, "последний догон после «Стоп»: " + e.message)
                     }
                 }
+                // Проход мог не дойти (сеть, 5xx): раз приём не закрыт, не выходим — иначе хвост
+                // разговора остался бы на телефоне. Крутимся, пока finishAndStop (до двух минут)
+                // не погасит службу; паузы те же 20 с, что и при записи.
+                if (!syncClosed) {
+                    synchronized(syncLock) {
+                        if (syncWake) { syncWake = false } else {
+                            try { (syncLock as Object).wait(SYNC_EVERY_MS) } catch (e: InterruptedException) { }
+                        }
+                    }
+                    continue
+                }
                 break
-            }
-            if (syncOffset > 0L && syncOffset != shownOffset) {
-                shownOffset = syncOffset
-                runCatching { updateNotice(onServerText(syncOffset)) }
             }
             synchronized(syncLock) {
                 // Пока шёл проход, «Стоп» мог уже разбудить поток — лишней паузы не будет.
@@ -678,14 +879,24 @@ class RecordingService : Service() {
         syncThread = null
     }
 
+    /// Замок одного прохода: цикл догона и «последний шанс» перед гибелью службы могут
+    /// совпасть по времени, а два прохода делят syncOffset и перепутали бы куски.
+    private val passLock = Object()
+
     /// Один проход: открыть приём и выслать всё, чего сервер ещё не имеет.
     private fun syncPass(path: String) {
+        synchronized(passLock) { passOnce(path) }
+    }
+
+    /// Сам проход без замка: он и так вызывается только из syncPass.
+    private fun passOnce(path: String) {
         RecordingLink.currentPath = path
         RecordingLink.session = syncSession ?: ""
         RecordingLink.offset = syncOffset
         val api = apiBase() ?: return
         val session = syncSession ?: openSession(api)?.also { syncSession = it } ?: return
-        if (RecordingLink.accepted(session)) { syncClosed = true; return }
+        // Только про ЭТУ сессию: принятая в прошлом сессия — не повод бросить догон новой записи.
+        if (session == lastAccepted || RecordingLink.accepted(session)) { syncClosed = true; return }
         if (syncOffset <= 0L) {
             val started = postJson(api + "/api/v1/sessions/" + session + "/audio/start", "{}")
             if (started.code == 409) {
@@ -699,11 +910,17 @@ class RecordingService : Service() {
         }
         val source = File(path)
         if (!source.exists()) return
+        // Длина файла снимается ДО цикла и обновляется после каждого куска. На сервере хранится
+        // звук, а в файле ещё 44 байта WAV-заголовка: источник — только данные после него.
+        var size = source.length()
+        val header = if (size >= WAV_HEADER_BYTES) WAV_HEADER_BYTES else 0L
+        var done = header + syncOffset
         // Пока идёт запись, догоняем до текущего конца файла; после «Стоп» — до самого конца,
         // иначе последние куски остались бы на телефоне (тем самым «1:47»).
-        while (syncOffset < size && !syncClosed) {
+        while (done < size && !syncClosed) {
             val start = syncOffset
-            val chunk = readRange(source, start, SYNC_CHUNK_BYTES)
+            // Смещение на сервере — без заголовка; в файле тот же звук сдвинут на его длину.
+            val chunk = readRange(source, header + start, SYNC_CHUNK_BYTES)
             if (chunk.isEmpty()) break
             val body = JSONObject()
                 .put("pcm_base64", android.util.Base64.encodeToString(chunk, android.util.Base64.NO_WRAP))
@@ -716,15 +933,35 @@ class RecordingService : Service() {
                 return
             }
             if (sent.code != 200) return
-            syncOffset = JSONObject(sent.body).optLong("received", start + chunk.size)
+            // received — это объём звука на сервере; для (теле)видимой цифры и для экрана
+            // к нему нужен 44-байтный WAV-заголовок, который лежит в нашем файле. Иначе
+            // «received» отставал бы от файла ровно на заголовок, и приём закрылся бы неполным.
+            val received = if (sent.body.contains(RECEIVED_JSON)) {
+                JSONObject(sent.body).optLong("received", start) + WAV_HEADER_BYTES
+            } else {
+                // Старая форма ответа без received: смещение = сколько отправлено, плюс заголовок.
+                start + chunk.size
+            }
+            syncOffset = received
+            RecordingLink.offset = received
+            done = received
             size = source.length()
         }
         // Закрываем приём только по «Стоп»: до этого файл ещё растёт, и закрытая сессия
         // потеряла бы весь звук после первого же прохода догона.
-        if (RecordingLink.recordingClosed && syncOffset >= size && size > 0L && source.length() == size) {
-            postJson(api + "/api/v1/sessions/" + session + "/audio/finish", "{}")
-            syncClosed = true
-            notifyAccepted(session)
+        // size — это длина файла, снятая ПОСЛЕ последнего успешного append (и перечитанная в цикле),
+        // а source.length() — перепроверка прямо сейчас: файл уже закрыт, между этими двумя
+        // замерами он не вырастает, а пока растёт (запись идёт) — флаг ещё false.
+        if (RecordingLink.recordingClosed && done >= size && size > header && source.length() == size) {
+            val finished = postJson(api + "/api/v1/sessions/" + session + "/audio/finish", "{}")
+            // Только 200 — или 409, когда сервер уже сам закрыл этот приём (разбор его закрыл):
+            // в обоих случаях звук на месте. 5xx — проход повторится, а не «всё готово».
+            if (finished.code == 200 || finished.code == 409) {
+                syncClosed = true
+                notifyAccepted(session)
+            } else {
+                Log.i(TAG, "приём не закрыт, код " + finished.code + " — повторим")
+            }
         }
     }
 
@@ -772,6 +1009,7 @@ class RecordingService : Service() {
     private fun deviceKey(): String = RecordingChannel.deviceKey(this)
 
     private fun notifyAccepted(session: String) {
+        lastAccepted = session
         RecordingLink.rememberAccepted(session)
         RecordingChannel.emitServerAccepted(session)
     }
@@ -781,17 +1019,26 @@ class RecordingService : Service() {
     /// Просто stopService убивал поток догона в середине: последние минуты разговора оставались
     /// на телефоне, а сервер показывал запись, оборванную на первом же обрыве. Поэтому порядок
     /// такой: отметить «запись окончена», разбудить догон и дать ему до двух минут на остаток.
+    ///
+    /// Безопасен на любой вход: служба уже мертва или не писала — ничего; «Стоп» дважды (из Dart
+    /// и из шторки) — один ждущий поток на поколение (stopTicket); новую запись за время ожидания
+    /// не гасим — stopSelf(startId) не трогает службу, которую уже перезапустили.
     private fun finishAndStop() {
+        val ticket = ++stopTicket
+        // Ссылку на поток берём ДО ожидания: syncLoop в конце пишет syncThread = null,
+        // и по полю экземпляра «он уже завершился?» всегда было бы правдой — уведомление
+        // висело бы до таймаута, а поток догона мог не досказать последние куски.
+        val drain = syncThread
         runCatching { stopRecording() }
         // Ждём отдельным потоком, чтобы не держать главный: служба завершится сама, когда время выйдет.
         Thread {
-            val deadline = System.currentTimeMillis() + STOP_GRACE_MS
-            while (System.currentTimeMillis() < deadline) {
-                if (syncClosed || syncThread?.isAlive != true) break
-                Thread.sleep(200)
-            }
-            Log.i(TAG, if (syncClosed) "перед остановкой остаток дослан" else "остаток не дослан — файл на телефоне")
-            stopSelf()
+            // Догон мог ещё не родиться (мало времени с «Слушаю»): заводим его — он сам увидит
+            // записьClosed, сделает последний проход и выйдет; потоков не множит (startSync).
+            if (drain == null) startSync()
+            val closed = awaitSyncClosed(STOP_GRACE_MS)
+            Log.i(TAG, if (closed) "перед остановкой остаток дослан" else "остаток не дослан — файл на телефоне")
+            // Пока шло ожидание, человек мог начать новую запись: её не гасим.
+            if (ticket == stopTicket) stopSelf(lastStartId)
         }.start()
     }
 
@@ -800,6 +1047,10 @@ class RecordingService : Service() {
         @Volatile
         var isRunning: Boolean = false
             private set
+        /** Служба создана и ещё не разрушена (даже если запись уже остановлена). */
+        @Volatile
+        var isAlive: Boolean = false
+            internal set
 
         private const val TAG = "RecordingService"
         private const val CHANNEL_ID = "voice_record"
@@ -826,6 +1077,10 @@ class RecordingService : Service() {
         private const val SYNC_CHUNK_BYTES = 128 * 1024
         /** Расширение отметки «эта запись уже на сервере» рядом с файлом записи. */
         private const val BACKLOG_MARK = ".sent"
+        /** Заголовок WAV: 44 байта, которые есть в нашем файле, но не считаются звуком на сервере. */
+        private const val WAV_HEADER_BYTES = 44L
+        /** Ключ ответа сервера «сколько звука принято»: без него используем «сколько отправлено». */
+        private const val RECEIVED_JSON = "\"received\""
     }
 
     /**

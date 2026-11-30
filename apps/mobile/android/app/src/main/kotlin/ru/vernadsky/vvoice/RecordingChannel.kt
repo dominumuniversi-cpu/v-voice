@@ -28,7 +28,13 @@ class RecordingChannel(private val context: Context, messenger: BinaryMessenger)
             when (call.method) {
                 "start" -> result.success(start())
                 // Не stopService: служба должна сама дослать остаток и закрыть приём, а уже потом уйти.
-                "stop" -> { sendAction(RecordingService.ACTION_STOP); result.success("ok") }
+                // Службы нет — сохраняем то, что лежит на диске, и говорим экрану путь
+                // событием "saved": иначе разговор остался бы файлом, о котором никто не знает.
+                "stop" -> {
+                    val delivered = sendAction(RecordingService.ACTION_STOP)
+                    if (!delivered) salvageRecording()
+                    result.success("ok")
+                }
                 // Пауза обязана реально прекращать запись. Раньше действия ACTION_PAUSE/ACTION_RESUME
                 // только меняли надпись состояния, микрофон продолжал писать — человек думал, что
                 // запись встала, а она шла. Теперь сервис по этим действиям звук не пишет.
@@ -67,20 +73,42 @@ class RecordingChannel(private val context: Context, messenger: BinaryMessenger)
      * Пауза законна и из фона: сервис уже работает, поэтому startService безопасен.
      * На Android 12+ startForegroundService из фона даёт исключение — не ловим им паузу.
      */
-    private fun sendAction(action: String) {
-        // Если служба не работает, startForegroundService обяжет показать уведомление в 5 секунд,
-        // иначе систему ответит ANR-вылетом. Досылать некуда — молча выходим.
-        // Досылать или останавливать нечего, если служба не работает: будить её незачем
-        // (startForegroundService обязывает показать уведомление в 5 секунд — иначе вылет).
+    private fun sendAction(action: String): Boolean {
+        // Действие не дошло. Экран по «false» сам пойдёт нативным путём (сохранить уже
+        // записанное), а не останется с кнопкой «Стоп» и молчание.
+        // Будить службу незачем, только если она и правда мертва (isCreated): флаг isRunning
+        // снимается уже на остановке записи, когда служба жива и ещё досылает остаток —
+        // именно тогда «Стоп» пришёл бы «не вовремя», и его нельзя терять.
         if ((action == RecordingService.ACTION_SYNC || action == RecordingService.ACTION_STOP) &&
-            !RecordingService.isRunning) return
+            !RecordingService.isRunning && !RecordingService.isAlive) return false
         val intent = Intent(context, RecordingService::class.java).setAction(action)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent)
             else context.startService(intent)
         } catch (e: Exception) {
-            // Сервис не работает — паузе нечего останавливать. Молча: нечего чинить человеку.
+            // Сервис не работает — будить нечего. Молча: нечего чинить человеку.
             Log.w(TAG, "action " + action + " not delivered: " + e.message)
+            return false
+        }
+        return true
+    }
+
+    /// Служба мертва, а на диске лежит запись: чиним заголовок и отдаём путь экрану.
+    ///
+    /// Заголовок WAV служба обновляла на лету, но последние две секунды в нём могли не значиться —
+    /// без этого плеер считал бы разговор короче, а разбор читал бы не весь звук.
+    /// Берём только свежий файл: старые доставит догон, а не эта кнопка.
+    private fun salvageRecording() {
+        try {
+            val dir = RecordingPaths.sessionDir(context)
+            val fresh = dir.listFiles()
+                ?.filter { it.isFile && it.name.endsWith(".wav") && it.length() > 44 }
+                ?.maxByOrNull { it.lastModified() } ?: return
+            if (System.currentTimeMillis() - fresh.lastModified() > SALVAGE_WINDOW_MS) return
+            RecordingPaths.finalizeWav(fresh, 16_000)
+            RecordingChannel.emitSaved(fresh.absolutePath, fresh.length() / 32L)
+        } catch (e: Exception) {
+            Log.w(TAG, "запись с диска не восстановлена: " + e.message)
         }
     }
 
@@ -144,6 +172,8 @@ class RecordingChannel(private val context: Context, messenger: BinaryMessenger)
         const val KEY_API = "api"
         const val KEY_TOKEN = "token"
         const val CHANNEL = "vvoice/recording"
+        /** Свежесть файла для спасения «Стоп»: старше трёх минут — это прошлые разговоры. */
+        private const val SALVAGE_WINDOW_MS = 3L * 60 * 1000
         var state: String = "idle"
             private set
 

@@ -36,6 +36,11 @@ class MethodChannelBridge implements RecordingBridge {
     await _method.invokeMethod<String>('resume');
   }
 
+  /// «Стоп» в службу записи: она сохраняет запись, досылает остаток и гасит себя.
+  ///
+  /// Путь к сохранённому файлу приходит не возвратом, а событием "saved" — так же, как и
+  /// при «Стоп» из шторки. Натив отвечает "ok" и тогда, когда службы уже нет: это норма,
+  /// а не молчание (см. RecordingChannel, метод "stop").
   @override
   Future<String> stop() async {
     final result = await _method.invokeMethod<String>('stop');
