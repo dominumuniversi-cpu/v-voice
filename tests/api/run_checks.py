@@ -546,6 +546,17 @@ check("analyze_route_needs_pipeline", _ready.status == 503 and _ready.body.get("
 # Маршрут analyze должен принимать POST без тела: клиент шлёт пустой запрос, и это нормально.
 _empty = _handle("POST", "/api/v1/sessions/" + _sid + "/analyze")
 check("analyze_route_accepts_empty_body", _empty.status in (503, 502, 404), _empty.status)
+# Пустая запись — не сбой распознавания: сервис речи тут ни при чём, ответ 4xx с причиной.
+_tiny_id = "llllllllllllllll"
+_tiny_store = _AudioStore(_td2) if "_td2" in dir() else _AudioStore(_tempfile.mkdtemp(prefix="vv-tiny-"))
+_tiny_wav = _wave_bytes = b"RIFF" + (36 + 1600).to_bytes(4, "little") + b"WAVE" + b"fmt " + (16).to_bytes(4, "little") + (1).to_bytes(2, "little") + (1).to_bytes(2, "little") + (16000).to_bytes(4, "little") + (32000).to_bytes(4, "little") + (2).to_bytes(2, "little") + (16).to_bytes(2, "little") + b"data" + (1600).to_bytes(4, "little") + b"\x00" * 1600
+_tiny_store.save(_tiny_id, _tiny_wav)
+_dg_tiny = _DS2(_tempfile.mkdtemp(prefix='vvoice-tiny-'))
+_r_tiny = _analyze(_tiny_id, store=_tiny_store, digests=_dg_tiny,
+                    provider_factory=_boom, call_llm=lambda a, b: {})
+check("analyze_empty_audio_422", _r_tiny.status == 422 and _r_tiny.body.get("error") == "audio_empty",
+      (_r_tiny.status, _r_tiny.body.get("error")))
+
 _not_allowed = _handle("GET", "/api/v1/sessions/" + _sid + "/analyze")
 check("analyze_route_get_forbidden", _not_allowed.status == 405)
 # Живой поток: состояние по сессии, вытеснение старых, честные отказы.

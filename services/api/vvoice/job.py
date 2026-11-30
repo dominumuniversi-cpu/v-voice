@@ -42,6 +42,10 @@ def _streamed(root: Path, session_id: str) -> Any:
     return Stored(path=path, size=path.stat().st_size)
 
 
+# Меньше половины секунды звука — распознавать нечего. Такая запись — не сбой провайдера.
+_SILENT_BYTES = 16000
+
+
 def analyze(
     session_id: str,
     *,
@@ -65,6 +69,11 @@ def analyze(
     if stored is None:
         return JobResult(404, {"error": "session_not_found",
                                 "message": "Записи с таким идентификатором нет."})
+    if stored.size <= _SILENT_BYTES:
+        # Пустая запись — это не сбой сервиса распознавания: распознавать нечего. Отвечаем как
+        # о негодной записи (4xx), иначе человек ищет поломку провайдера там, где её нет.
+        return JobResult(422, {"error": "audio_empty",
+                                "message": "Запись пустая или почти пустая — распознавать нечего. Включите микрофон и запишите разговор."})
     ready = digests.load(session_id)
     if ready is not None:
         # Повторный разбор стоит денег: уже посчитанное отдаём как есть.

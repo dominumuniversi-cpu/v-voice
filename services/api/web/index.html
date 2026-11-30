@@ -361,9 +361,17 @@ async function openConv(id){
   el('digestRun').textContent=transcribed(id)?'Расшифровать заново':'Расшифровать';
   canRun?show(el('digestRun')):hide(el('digestRun'));
   el('digestRun').disabled=false;
-  el('digestDownload').href=server()+'/api/v1/sessions/'+id+'/transcript?format=txt&token='+encodeURIComponent(token());
-  el('trSrt').href=server()+'/api/v1/sessions/'+id+'/transcript?format=srt&token='+encodeURIComponent(token());
-  el('trJson').href=server()+'/api/v1/sessions/'+id+'/transcript?format=json&token='+encodeURIComponent(token());
+  // Скачивать нечего, пока нет расшифровки: клик по живой ссылке давал молчаливый 409.
+  // Честно гасим кнопку и объясняем причину подсказкой, а не «ничего не произошло».
+  const canDownload=!!transcribed(id);
+  const noText='Расшифровки пока нет — сначала нажмите «Расшифровать».';
+  for(const [elId,fmt] of [['digestDownload','txt'],['trSrt','srt'],['trJson','json']]){
+    const a=el(elId);
+    a.href=canDownload?(server()+'/api/v1/sessions/'+id+'/transcript?format='+fmt+'&token='+encodeURIComponent(token())):'#';
+    a.setAttribute('aria-disabled',canDownload?'false':'true');
+    a.title=canDownload?'':noText;
+    if(canDownload)a.removeAttribute('style');else a.style.opacity='0.45';
+  }
   markRow(id);
   // Разбора нет — говорим это словами и сразу предлагаем разобрать, не отправляя искать кнопку.
   if(!c.ready){
