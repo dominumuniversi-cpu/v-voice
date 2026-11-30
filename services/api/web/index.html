@@ -155,6 +155,15 @@ html,body,#digest,#playBox,#transcriptBox,#convs{overflow-anchor:none;-ms-overfl
 <p class="muted" id="serverMsg" style="margin-top:8px"></p></div>
 </main>
 <script>
+// Погашенные кнопки скачивания не должны ловить клик: раньше навигации не было только потому,
+// что href="#" — это случайность, а не запрет. Один обработчик на документ, без перезагрузок.
+document.addEventListener('click',e=>{
+  const a=e.target.closest&&e.target.closest('a[aria-disabled="true"]');
+  if(!a)return;
+  e.preventDefault();
+  e.stopPropagation();
+});
+
 const $=(s)=>document.querySelector(s);
 let media=null,rec=null,chunks=[],t0=0,tick=null,paused=false,sessionId=null;
 const server=()=>$('#server').value.replace(/\/+$/,'');
