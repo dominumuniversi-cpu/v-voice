@@ -571,6 +571,27 @@ _str_code = _why(type('E', (Exception,), {'code': '429'})('лимит'))
 check("str_code_understood", _str_code.get('kind') == 'network', _str_code)
 check("wrong_code_type_survives", _why(ValueError('boom')).get('kind') == 'internal')
 
+# Неожиданный сбой разбора — это ответ 502 с причиной, а не оборванное соединение (так было:
+# индексная ошибка вылетала из обработчика, и прокси отдавал пустую страницу Bad Gateway).
+_crash_id = "mmmmmmmmmmmmmmmm"
+_crash_store = _AudioStore(_tempfile.mkdtemp(prefix='vvoice-crash-'))
+_crash_store.save(_crash_id, b"RIFF" + (36 + 16000).to_bytes(4, "little") + b"WAVE" + b"fmt " + (16).to_bytes(4, "little") + (1).to_bytes(2, "little") + (1).to_bytes(2, "little") + (16000).to_bytes(4, "little") + (32000).to_bytes(4, "little") + (2).to_bytes(2, "little") + (16).to_bytes(2, "little") + b"data" + (16000).to_bytes(4, "little") + b"\x00" * 16000)
+class _CrashingEven:
+    """Провайдер, который ломается не при сборке, а в разборе — как настоящий IndexError."""
+    segments = ["не сегмент"]
+
+    def transcribe_file(self, _path):
+        return []
+
+def _crash_factory(_path):
+    return _CrashingEven()
+_r_crash = _analyze(_crash_id, store=_crash_store, digests=_DS2(_tempfile.mkdtemp(prefix='vvoice-crash-dg-')),
+                    provider_factory=_crash_factory, call_llm=lambda a, b: {})
+check("analyze_crash_answers_502", _r_crash.status == 502 and _r_crash.body.get('error') == 'digest_failed',
+      (_r_crash.status, _r_crash.body.get('error')))
+check("analyze_crash_has_message", bool(str(_r_crash.body.get('message') or '').strip()), _r_crash.body.get('message'))
+check("analyze_crash_has_detail", 'volatile' in str(_r_crash.body.get('detail') or ''), _r_crash.body.get('detail'))
+
 _not_allowed = _handle("GET", "/api/v1/sessions/" + _sid + "/analyze")
 check("analyze_route_get_forbidden", _not_allowed.status == 405)
 # Живой поток: состояние по сессии, вытеснение старых, честные отказы.

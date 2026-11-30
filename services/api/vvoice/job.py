@@ -57,6 +57,29 @@ def analyze(
     members_only: bool = False,
 ) -> JobResult:
     """Полный разбор записи: запись -> конвейер -> сохранённый разбор."""
+    # Любой неожиданный сбой разбора — это ответ 502 с причиной, а не оборванное соединение.
+    # Без этой сетки исключение вылетало из обработчика, и человек получал от прокси пустую
+    # страницу Bad Gateway вместо слов и сохранённой записи.
+    try:
+        return _analyze(session_id, store=store, digests=digests, provider_factory=provider_factory,
+                        call_llm=call_llm, gate=gate, members_only=members_only)
+    except Exception as exc:  # noqa: BLE001 — разбор не должен ронять соединение
+        return JobResult(502, dict({"error": "digest_failed", "kind": "internal",
+                                    "detail": scrub(str(exc) or type(exc).__name__)[:300]},
+                                   **explain_digest_failure(exc)))
+
+
+def _analyze(
+    session_id: str,
+    *,
+    store: AudioStore | None,
+    digests: DigestStore | None,
+    provider_factory: Callable[[Path], Any],
+    call_llm: Callable[[str, str], dict],
+    gate: Any = None,
+    members_only: bool = False,
+) -> JobResult:
+    """Тело разбора. Звать только через analyze: здесь может упасть что угодно."""
     if digests is None:
         return JobResult(503, {"error": "storage_unavailable",
                                 "message": "Сервер не настроен хранить записи и разборы."})
