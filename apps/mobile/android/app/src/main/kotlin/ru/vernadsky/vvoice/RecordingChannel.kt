@@ -27,7 +27,8 @@ class RecordingChannel(private val context: Context, messenger: BinaryMessenger)
         channel.setMethodCallHandler { call: MethodCall, result: MethodChannel.Result ->
             when (call.method) {
                 "start" -> result.success(start())
-                "stop" -> { context.stopService(Intent(context, RecordingService::class.java)); result.success("ok") }
+                // Не stopService: служба должна сама дослать остаток и закрыть приём, а уже потом уйти.
+                "stop" -> { sendAction(RecordingService.ACTION_STOP); result.success("ok") }
                 // Пауза обязана реально прекращать запись. Раньше действия ACTION_PAUSE/ACTION_RESUME
                 // только меняли надпись состояния, микрофон продолжал писать — человек думал, что
                 // запись встала, а она шла. Теперь сервис по этим действиям звук не пишет.
@@ -69,7 +70,10 @@ class RecordingChannel(private val context: Context, messenger: BinaryMessenger)
     private fun sendAction(action: String) {
         // Если служба не работает, startForegroundService обяжет показать уведомление в 5 секунд,
         // иначе систему ответит ANR-вылетом. Досылать некуда — молча выходим.
-        if (action == RecordingService.ACTION_SYNC && !RecordingService.isRunning) return
+        // Досылать или останавливать нечего, если служба не работает: будить её незачем
+        // (startForegroundService обязывает показать уведомление в 5 секунд — иначе вылет).
+        if ((action == RecordingService.ACTION_SYNC || action == RecordingService.ACTION_STOP) &&
+            !RecordingService.isRunning) return
         val intent = Intent(context, RecordingService::class.java).setAction(action)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent)

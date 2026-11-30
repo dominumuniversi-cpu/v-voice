@@ -125,7 +125,7 @@ class RecordingService : Service() {
             return START_NOT_STICKY
         }
         when (intent.action) {
-            ACTION_STOP -> { stopRecording(); stopSelf(); return START_NOT_STICKY }
+            ACTION_STOP -> { finishAndStop(); return START_NOT_STICKY }
             // Перевыпускаем уведомление: иначе кнопка в шторке навсегда осталась бы «Пауза»,
             // даже когда запись уже идёт.
             ACTION_PAUSE -> { paused = true; stopPhoneRecognition(); RecordingChannel.emitState("paused"); startForegroundWithNotification(); return START_STICKY }
@@ -594,7 +594,12 @@ class RecordingService : Service() {
             size = source.length()
         }
         if (offset < size) return false
-        postJson(api + "/api/v1/sessions/" + session + "/audio/finish", "{}")
+        val finished = postJson(api + "/api/v1/sessions/" + session + "/audio/finish", "{}")
+        if (finished.code != 200 && finished.code != 409) {
+            // Сервер не подтвердил закрытие — считаем, что звук не доставлен, и повторим позже.
+            Log.i(TAG, "старая запись: приём не закрыт, код " + finished.code)
+            return false
+        }
         RecordingChannel.emitServerAccepted(session)
         Log.i(TAG, "старая запись дослана: " + path)
         return true
@@ -679,7 +684,6 @@ class RecordingService : Service() {
         }
         val source = File(path)
         if (!source.exists()) return
-        var size = source.length()
         // Пока идёт запись, догоняем до текущего конца файла; после «Стоп» — до самого конца,
         // иначе последние куски остались бы на телефоне (тем самым «1:47»).
         while (syncOffset < size && !syncClosed) {
@@ -702,7 +706,7 @@ class RecordingService : Service() {
         }
         // Закрываем приём только по «Стоп»: до этого файл ещё растёт, и закрытая сессия
         // потеряла бы весь звук после первого же прохода догона.
-        if (RecordingLink.recordingClosed && syncOffset >= size && size > 0L) {
+        if (RecordingLink.recordingClosed && syncOffset >= size && size > 0L && source.length() == size) {
             postJson(api + "/api/v1/sessions/" + session + "/audio/finish", "{}")
             syncClosed = true
             notifyAccepted(session)
@@ -757,6 +761,25 @@ class RecordingService : Service() {
         RecordingChannel.emitServerAccepted(session)
     }
 
+    /// Останавливает службу так, что остаток звука успевает уехать.
+    ///
+    /// Просто stopService убивал поток догона в середине: последние минуты разговора оставались
+    /// на телефоне, а сервер показывал запись, оборванную на первом же обрыве. Поэтому порядок
+    /// такой: отметить «запись окончена», разбудить догон и дать ему до двух минут на остаток.
+    private fun finishAndStop() {
+        runCatching { stopRecording() }
+        // Ждём отдельным потоком, чтобы не держать главный: служба завершится сама, когда время выйдет.
+        Thread {
+            val deadline = System.currentTimeMillis() + STOP_GRACE_MS
+            while (System.currentTimeMillis() < deadline) {
+                if (syncClosed || syncThread?.isAlive != true) break
+                Thread.sleep(200)
+            }
+            Log.i(TAG, if (syncClosed) "перед остановкой остаток дослан" else "остаток не дослан — файл на телефоне")
+            stopSelf()
+        }.start()
+    }
+
     companion object {
         /** Идёт ли запись прямо сейчас. Догон нужен только вместе с ней. */
         @Volatile
@@ -782,6 +805,8 @@ class RecordingService : Service() {
         const val ACTION_SYNC = "ru.vernadsky.vvoice.SYNC"
         /** Как часто догоняем по ходу записи. Раз в 20 с звук копится максимум ~640 КБ. */
         private const val SYNC_EVERY_MS = 20_000L
+        /** Сколько ждём догон после «Стоп», прежде чем погасить службу. */
+        private const val STOP_GRACE_MS = 120_000L
         /** Размер куска для отправки: 4 секунды звука. При обрыве теряется не больше. */
         private const val SYNC_CHUNK_BYTES = 128 * 1024
         /** Расширение отметки «эта запись уже на сервере» рядом с файлом записи. */
