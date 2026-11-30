@@ -120,9 +120,56 @@ class _ListenScreenState extends State<ListenScreen> {
     }
   }
 
+  /// Секунды как «1:36»: человек сверяет эту строку со временем разговора, а не с числом байт.
+  String _mmss(int seconds) {
+    final m = seconds ~/ 60;
+    final s = seconds % 60;
+    return m.toString() + ':' + (s < 10 ? '0' + s.toString() : s.toString());
+  }
+
   /// Открывает разбор: сначала убеждается, что запись отправлена, иначе разбирать нечего.
   Future<void> _openDigest(ApiClient api) async {
     final path = widget.controller.lastSavedPath;
+    // Запись уже едет на сервер кусками по ходу разговора. Догоняем остаток и закрываем приём,
+    // вместо того чтобы пересылать весь файл заново: именно эта пересылка и обрывалась на длинной
+    // записи, оставляя от часа «1:36».
+    if (_liveSessionId != null && path.isNotEmpty) {
+      setState(() => _uploading = true);
+      await _pumpRecordingAudio(api);
+      final stillSending = _audioOffset != null && api.lastAudioProblem.isNotEmpty;
+      if (!stillSending) {
+        await api.finishRecordingAudio(_liveSessionId!);
+      }
+      if (mounted) setState(() => _uploading = false);
+      // Файл с телефона больше не пересылаем: сервер уже собрал запись из кусков.
+      // Исключение — промах: если куски не доехали, ниже сработает прежний путь целиком.
+      if (!stillSending) {
+        final started = await api.startAnalysis(_liveSessionId!);
+        if (!started && mounted) widget.controller.lastError = api.lastAnalysisProblem;
+        if (!mounted) return;
+        final ready = await Navigator.of(context).push<bool>(
+          MaterialPageRoute<bool>(builder: (_) => DigestLoader(api: api, sessionId: _liveSessionId)),
+        );
+        // Файл с телефона стираем только после показанного разбора — как и раньше: не удалось
+        // показать, значит копия нужна.
+        if (ready == true && path.isNotEmpty) {
+          final removed = await deleteRecording(path);
+          if (!removed && mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text('Разбор получен, но запись с телефона удалить не удалось — она останется в памяти приложения.'),
+            ));
+          }
+        }
+        return;
+      }
+      // Куски не доехали (место на сервере или долгий обрыв): ниже файл уйдёт целиком,
+      // как раньше. Это запасной путь, а не основной.
+      _liveSessionId = null;
+    }
+    // После удачного разбора по кускам досюда не доходим: там свой выход.
+    if (_liveSessionId != null && stillSending == false) {
+      return;
+    }
     if (_sessionId == null && path.isEmpty) {
       // Записи нет — экран разбора сам объяснит, чего не хватает, без выдумок.
       if (!mounted) return;
@@ -207,6 +254,65 @@ class _ListenScreenState extends State<ListenScreen> {
       }
     }
   }
+
+  /// Отправляет на сервер звук, который уже записан на телефоне, но ещё не доехал.
+  ///
+  /// Зачем: телефон пишет разговор час и держит файл у себя. Раньше после «Стоп» весь файл шёл
+  /// одним запросом — и не доезжал (человек видел «1:36» вместо часа). Теперь звук едет кусками
+  /// по ходу записи: каждый следующий — только то, чего сервер ещё не имеет. Связь пропала —
+  /// догон повторится, а запись на телефоне тем временем продолжается.
+  Future<void> _pumpRecordingAudio(ApiClient api) async {
+    if (_syncingAudio) return;
+    final path = widget.controller.lastSavedPath;
+    if (path.isEmpty) return;
+    _syncingAudio = true;
+    try {
+      final sessionId = _liveSessionId ??= await api.openSession();
+      if (sessionId == null) return;
+      var offset = _audioOffset ??= await api.startRecordingAudio(sessionId);
+      if (offset == null) {
+        _audioOffset = null;
+        return;
+      }
+      var size = await fileSizeOf(path);
+      // Заголовок WAV не звук: сервер сам его не берёт, но и байт-в-байт сравнивать удобнее с ним.
+      while (offset < size) {
+        final (chunk, next) = await readChunkFrom(path, offset, _audioChunkBytes);
+        if (chunk.isEmpty) break;
+        final received = await api.appendRecordingAudio(sessionId, chunk, offset);
+        if (received == null) {
+          // Не дошло — оставляем указатель на месте и попробуем в следующий раз. Запись в файле
+          // цела, поэтому повторить можно сколько угодно раз.
+          if (mounted && api.lastAudioProblem.isNotEmpty) {
+            setState(() => widget.controller.liveWarning = api.lastAudioProblem);
+          }
+          return;
+        }
+        offset = received;
+        _audioOffset = received;
+        if (mounted) setState(() => widget.controller.serverReceivedBytes = received);
+        size = await fileSizeOf(path);
+      }
+      // Фразы, распознанные самим телефоном, тоже уходят на сервер: без них тихие минуты
+      // пропадут из итоговой расшифровки. Отправляем после звука — они про этот же звук.
+      if (widget.controller.phoneSegments.isNotEmpty) {
+        final sent = await api.pushPhoneText(sessionId, List<Map<String, dynamic>>.from(widget.controller.phoneSegments));
+        if (sent) widget.controller.phoneSegments.clear();
+      }
+    } finally {
+      _syncingAudio = false;
+    }
+  }
+
+  /// Сколько байт звука отправлять за раз. 128 КБ — это четыре секунды: при обрыве теряется
+  /// максимум столько, а обрывов при мобильной сети много.
+  static const int _audioChunkBytes = 128 * 1024;
+
+  /// Сколько байт записи сервер уже принял. null — приём ещё не начинался.
+  int? _audioOffset;
+
+  /// Догон идёт: не плодим параллельные отправки одного и того же звука.
+  bool _syncingAudio = false;
 
   /// Отправляет на разбор запись, найденную на телефоне.
   ///
@@ -373,6 +479,10 @@ class _ListenScreenState extends State<ListenScreen> {
     widget.controller.changes.listen((_) {
       if (mounted) setState(() {});
       _pumpLiveAudio();
+      // Звук едет на сервер по ходу записи. Один догон за тик: больше — значит параллельные
+      // отправки одних и тех же байт и каша в порядке кусков.
+      final scope = ServerScope.maybeOf(context);
+      if (scope != null) _pumpRecordingAudio(scope.config.api);
     });
   }
 
@@ -524,6 +634,28 @@ class _ListenScreenState extends State<ListenScreen> {
                   child: Text(c.liveWarning,
                       style: const TextStyle(fontSize: 13, color: VVTheme.warnSoft)),
                 ),
+              // Пока идёт запись: сколько уже на телефоне и сколько доехало до сервера.
+              // Без этой строки обрыв связи выглядит как «всё хорошо»: файл-то пишется.
+              if (recording && c.state == RecordingState.recording)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    c.elapsedText() +
+                        ' записано · ' +
+                        (c.serverReceivedBytes < 0
+                            ? 'сервер ещё не начал принимать'
+                            : 'на сервере ' + _mmss(c.serverReceivedBytes ~/ 32000)) +
+                        (c.phoneText.isEmpty ? '' : ' · телефон слышит: "' + c.phoneText + '"'),
+                    style: const TextStyle(fontSize: 13, color: VVTheme.inkMuted),
+                  ),
+                ),
+              // Место на телефоне: предупреждаем заранее, за час до конца, а не за минуту.
+              if (c.storageHint().isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(c.storageHint(),
+                      style: const TextStyle(fontSize: 13, color: VVTheme.warnSoft)),
+                ),
               if (c.lastError.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 16),
@@ -547,6 +679,12 @@ class _ListenScreenState extends State<ListenScreen> {
                       ? () async {
                           await c.stop();
                           if (mounted) setState(() {});
+                          // Последний догон сразу после «Стоп»: иначе хвост разговора доедет
+                          // только когда человек откроет разбор, а телефон к тому времени
+                          // может уйти в сон и оборвать сеть.
+                          if (!context.mounted) return;
+                          final scope2 = ServerScope.maybeOf(context);
+                          if (scope2 != null) await _pumpRecordingAudio(scope2.config.api);
                         }
                       : _startWithConsent,
                   child: Text(recording ? 'Стоп' : 'Слушаю', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),

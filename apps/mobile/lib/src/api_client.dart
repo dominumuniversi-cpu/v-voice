@@ -157,6 +157,78 @@ class ApiClient {
   /// Почему последний кусок живого текста не прошёл. Пустая строка — всё хорошо.
   String lastLiveProblem = '';
 
+  /// Сколько звука сервер уже принял по этой сессии. Ноль — запись ещё не начиналась.
+  ///
+  /// Зачем отдельно от живого текста: телефон пишет разговор ЧАС и держит файл у себя.
+  /// Пересылать этот файл целиком после «Стоп» нельзя — один запрос на час звука не доезжает,
+  /// и человек видит «1:36» вместо разговора. Звук идёт кусками по ходу, а сервер склеивает.
+  Future<int?> startRecordingAudio(String sessionId) async {
+    final (code, body) = await transport.post(
+      '/api/v1/sessions/' + sessionId + '/audio/start', <String, dynamic>{}, headers: _headers);
+    if (code != 200) {
+      lastLiveProblem = 'Сервер не открыл запись (код ' + code.toString() + ').';
+      return null;
+    }
+    final data = _safeDecode(body);
+    final offset = data['offset'];
+    return offset is int ? offset : 0;
+  }
+
+  /// Докладывает кусок звука. offset — сколько байт звука телефон уже отправил до этого куска.
+  ///
+  /// Возвращает "сколько принято" или null, если не дошло. Повтор ящика после обрыва безопасен:
+  /// сервер не пишет один и тот же звук дважды.
+  Future<int?> appendRecordingAudio(String sessionId, List<int> pcm, int offset) async {
+    final (int code, String body) reply;
+    try {
+      reply = await transport.post(
+        '/api/v1/sessions/' + sessionId + '/audio/append',
+        {'pcm_base64': base64Encode(pcm), 'offset': offset},
+        headers: _headers,
+      );
+    } catch (_) {
+      return null;
+    }
+    final (code, body) = reply;
+    final data = _safeDecode(body);
+    if (code != 200) {
+      // Место на сервере кончилось — это не «сеть моргнула». Говорим прямо, иначе человек
+      // будет ждать записи, которой уже не будет.
+      if (code == 507) {
+        lastAudioProblem = (data['message'] ?? 'На сервере кончилось место.').toString();
+      } else {
+        lastAudioProblem = 'Сервер не принял звук (код ' + code.toString() + ').';
+      }
+      return null;
+    }
+    lastAudioProblem = '';
+    final received = data['received'];
+    return received is int ? received : null;
+  }
+
+  /// Завершает приём: сервер проставляет длины в заголовке записи.
+  Future<bool> finishRecordingAudio(String sessionId) async {
+    final (code, body) = await transport.post(
+      '/api/v1/sessions/' + sessionId + '/audio/finish', <String, dynamic>{}, headers: _headers);
+    return code == 200;
+  }
+
+  /// Почему звук не дошёл до сервера. Пустая строка — всё хорошо.
+  String lastAudioProblem = '';
+
+  /// Докладывает текст, распознанный самим телефоном (без сети и без оплаты).
+  ///
+  /// Зачем: на телефоне распознавание уже есть, и оно слышит даже тихие минуты, которые
+  /// облачный поток пропускает как шум. Без этого итоговая расшифровка после «Стоп» не увидит
+  /// сказанного за эти минуты вовсе.
+  Future<bool> pushPhoneText(String sessionId, List<Map<String, dynamic>> segments) async {
+    if (segments.isEmpty) return true;
+    final (code, _body) = await transport.post(
+      '/api/v1/sessions/' + sessionId + '/live-text',
+      {'segments': segments}, headers: _headers);
+    return code == 200;
+  }
+
   /// Просит сервер разобрать загруженную запись.
   ///
   /// Почему отдельный шаг: разбор может идти минуты, и держать экран в ожидании одного запроса —

@@ -90,7 +90,10 @@ def run_session(
     digest = make_digest(transcript, call_llm, members_only=members_only)
     return {
         "live_text": state.live.display_text(),
-        "transcript": transcript.text,
+        # Есть имена — с именами, нет — сплошным текстом. Раньше без имён выходило «: Лена, привет
+        # всем» — строка без говорящего, которую человек принимал за сбой расшифровки.
+        "transcript": (transcript.text if any(u.speaker for u in transcript.utterances)
+                       else transcript.plain_text),
         # Реплики с таймкодами. Без них не собрать субтитры и не вернуться к месту в записи,
         # а разговор — это в первую очередь «кто и когда сказал», а не сплошной текст.
         "utterances": [

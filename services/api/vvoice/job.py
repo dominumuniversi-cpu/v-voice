@@ -19,6 +19,7 @@ from typing import Any, Callable
 from .errors import explain_digest_failure, scrub
 from .digest_store import DigestStore
 from .pipeline import AsrFailure, run_session
+from .records import records_dir
 from .storage import AudioStore
 
 
@@ -26,6 +27,19 @@ from .storage import AudioStore
 class JobResult:
     status: int
     body: dict[str, Any]
+
+
+def _streamed(root: Path, session_id: str) -> Any:
+    """Запись, сложенная приёмом потока кусков. Нет файла — None, а не выдумка."""
+    from .audio_stream import HEADER_SIZE, StreamState
+    from .storage import Stored
+
+    if not session_id or not all(ch.isalnum() or ch in '_-' for ch in session_id):
+        return None
+    path = Path(root) / (session_id + '.wav')
+    if not path.exists() or path.stat().st_size <= HEADER_SIZE:
+        return None
+    return Stored(path=path, size=path.stat().st_size)
 
 
 def analyze(
@@ -39,10 +53,12 @@ def analyze(
     members_only: bool = False,
 ) -> JobResult:
     """Полный разбор записи: запись -> конвейер -> сохранённый разбор."""
-    if store is None or digests is None:
+    if digests is None:
         return JobResult(503, {"error": "storage_unavailable",
                                 "message": "Сервер не настроен хранить записи и разборы."})
-    stored = store.find(session_id)
+    # Запись могла прийти кусками и лежать в каталоге, который ведёт приём потока:
+    # гонять её потом ещё раз с телефона не нужно, и «записи нет» здесь означало бы ошибку.
+    stored = store.find(session_id) if store is not None else _streamed(records_dir(), session_id)
     if stored is None:
         return JobResult(404, {"error": "session_not_found",
                                 "message": "Записи с таким идентификатором нет."})

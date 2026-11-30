@@ -171,5 +171,23 @@ class RecordingChannel(private val context: Context, messenger: BinaryMessenger)
         fun emitSaved(path: String, durationMs: Long) {
             eventSink?.success(mapOf("type" to "saved", "path" to path, "duration_ms" to durationMs))
         }
+
+        /**
+         * Фраза, распознанная самим телефоном (Android SpeechRecognizer).
+         *
+         * Зачем отдельный тип: этот текст не требует сети и не стоит денег, а сервер получает
+         * его своим маршрутом. Смешивать с "live" нельзя — там приходит ответ облака.
+         */
+        fun emitPhoneText(text: String, startS: Double, endS: Double, final: Boolean) {
+            eventSink?.success(mapOf(
+                "type" to "phone_text", "text" to text,
+                "start_s" to startS, "end_s" to endS, "final" to final,
+            ))
+        }
+
+        /** Свободное место на телефоне: меньше — раньше предупредим человека. */
+        fun emitStorage(freeBytes: Long) {
+            eventSink?.success(mapOf("type" to "storage", "free_bytes" to freeBytes))
+        }
     }
 }

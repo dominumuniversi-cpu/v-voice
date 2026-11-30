@@ -107,6 +107,51 @@ class RecordingController {
   int lastDurationMs = 0;
   String liveText = '';
 
+  /// Фразы, распознанные самим телефоном. Складываются по ходу записи и уходят на сервер:
+  /// без них итоговая расшифровка не увидит сказанного за тихие минуты.
+  final List<Map<String, dynamic>> phoneSegments = <Map<String, dynamic>>[];
+
+  /// Последняя законченная фраза с телефона — чтобы человек видел текст, даже если облако молчит.
+  String phoneText = '';
+
+  /// Свободное место на телефоне, байт. -1 — ещё не спрашивали.
+  int freeBytes = -1;
+
+  /// Час разговора — это около 115 МБ. Предупреждаем за час до конца, а не за минуту.
+  bool get storageLow => freeBytes >= 0 && freeBytes < bytesPerHour * 1.5;
+
+  /// Сколько запись занимает за час: 16 кГц, 16 бит, моно.
+  static const int bytesPerHour = 16000 * 2 * 3600;
+
+  /// «Место на телефоне: останется около 1 ч 10 мин». Пустая строка — места достаточно.
+  String storageHint() {
+    if (!storageLow) return '';
+    final hours = freeBytes / bytesPerHour;
+    final h = hours.floor();
+    final m = ((hours - h) * 60).round();
+    final left = h > 0 ? h.toString() + ' ч ' + m.toString() + ' мин' : m.toString() + ' мин';
+    return 'На телефоне осталось ' + (freeBytes ~/ (1024 * 1024)).toString() + ' МБ — хватит примерно на ' + left + '.';
+  }
+
+  /// Сколько звука сервер уже принял по текущей записи, байт. -1 — приём ещё не начинался.
+  ///
+  /// Зачем показывать: при обрыве связи запись на телефоне продолжается, а до сервера доезжает
+  /// позже. Без этой строки человек видит «пишется» и не знает, что часть звука ещё в пути.
+  int serverReceivedBytes = -1;
+
+  /// Сколько байт записи уже лежит на телефоне. Растёт по ходу — по нему видно, что пишется.
+  int localBytes = 0;
+
+  /// Часы:минуты записи для строки состояния. Пусто — запись ещё не началась.
+  String elapsedText() {
+    final total = (lastDurationMs / 1000).round();
+    final h = total ~/ 3600;
+    final m = (total % 3600) ~/ 60;
+    final s = total % 60;
+    String two(int v) => v < 10 ? '0' + v.toString() : v.toString();
+    return h > 0 ? h.toString() + ':' + two(m) + ':' + two(s) : two(m) + ':' + two(s);
+  }
+
   /// Честное предупреждение о проблеме, из-за которой текст может быть неполным.
   /// Отдельно от liveText: человек должен видеть и сам текст, и оговорку к нему.
   String liveWarning = '';
@@ -144,6 +189,29 @@ class RecordingController {
           lastSavedPath = path;
           final ms = event['duration_ms'];
           lastDurationMs = ms is num ? ms.toInt() : 0;
+          _emit();
+        }
+      } else if (event['type'] == 'phone_text') {
+        // Телефон расшифровал фразу сам: без сети и без оплаты. Это не ответ облака —
+        // складываем отдельно, чтобы потом доложить на сервер и показать в итоге.
+        final text = (event['text'] as String?)?.trim() ?? '';
+        if (text.isNotEmpty) {
+          final start = (event['start_s'] as num?)?.toDouble() ?? 0.0;
+          final end = (event['end_s'] as num?)?.toDouble() ?? start;
+          phoneSegments.add(<String, dynamic>{
+            'text': text,
+            'start_s': start,
+            'end_s': end,
+            'final': event['final'] == true,
+          });
+          // Показать сразу: человек должен видеть, что тихие минуты не потеряны.
+          if (event['final'] == true) phoneText = text;
+          _emit();
+        }
+      } else if (event['type'] == 'storage') {
+        final raw = event['free_bytes'];
+        if (raw is int) {
+          freeBytes = raw;
           _emit();
         }
       } else if (event['type'] == 'level') {

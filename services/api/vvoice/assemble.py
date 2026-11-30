@@ -49,6 +49,11 @@ class Transcript:
         return " ".join(u.render() for u in self.utterances)
 
     @property
+    def plain_text(self) -> str:
+        """Тот же текст без имён: то, что человек прочитает, если голоса не различались."""
+        return " ".join(u.text.strip() for u in self.utterances)
+
+    @property
     def speakers(self) -> set[str]:
         """Кто участвовал. Пустая метка — «говорящий не распознан», а не участник по имени ''."""
         return {u.speaker for u in self.utterances if u.speaker}

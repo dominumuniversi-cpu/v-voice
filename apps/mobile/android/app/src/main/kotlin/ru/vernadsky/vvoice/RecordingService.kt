@@ -16,7 +16,11 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Build
+import android.os.Bundle
 import android.os.IBinder
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
@@ -32,11 +36,17 @@ import java.io.FileOutputStream
  *  - старт возможен только из видимого UI. Если система отказала (`ForegroundServiceStartNotAllowedException`),
  *    `RecordingChannel` возвращает ошибку в UI, а не падает молча.
  */
-private const val MAX_RECORDING_MS = 4L * 60 * 60 * 1000
+// Предел — только чтобы система не прибила сессию слишком рано. Двенадцать часов вместо четырёх:
+// совещание или лекция могут идти часами, и человек не должен упираться в наш потолок.
+private const val MAX_RECORDING_MS = 12L * 60 * 60 * 1000
 
 class RecordingService : Service() {
 
     private var recorder: AudioRecord? = null
+    // Распознавание речи на самом телефоне: идёт рядом с записью и не мешает файлу.
+    private var recognizer: android.speech.SpeechRecognizer? = null
+    // Время старта записи: по нему считаются приблизительные таймкоды фраз с телефона.
+    private var startedAtMs: Long = 0
     private var writer: FileOutputStream? = null
     /// Файл текущей записи: финализация и событие saved должны говорить об этом же файле.
     private var currentFile: File? = null
@@ -151,11 +161,16 @@ class RecordingService : Service() {
         currentFile = file
         writer = FileOutputStream(file)
         writer?.write(WavHeader.empty(SAMPLE_RATE))
+        // Место на телефоне — до начала записи и по ходу: час разговора это ~115 МБ,
+        // и узнать о нехватке лучше заранее, чем на середине совещания.
+        emitFreeSpace()
 
         running = true
+        startedAtMs = System.currentTimeMillis()
         record.startRecording()
         recorder = record
         RecordingChannel.emitState("recording")
+        startPhoneRecognition()
 
         // Буфер пишется на диск каждые ~200 мс: система может убить процесс, аудио должно остаться.
         worker = Thread {
@@ -191,6 +206,9 @@ class RecordingService : Service() {
                     if (headerTick >= HEADER_REFRESH_BYTES) {
                         headerTick = 0
                         currentFile?.let { RecordingPaths.finalizeWav(it, SAMPLE_RATE) }
+                        // Раз в пару секунд — свежие цифры о месте. Никаких ограничений длины:
+                        // совещание может идти два часа, и человек должен видеть приближение конца.
+                        emitFreeSpace()
                     }
                     sinceLevel += read
                     if (sinceLevel >= LEVEL_WINDOW_BYTES) {
@@ -209,7 +227,105 @@ class RecordingService : Service() {
         }.also { it.start() }
     }
 
+    /// Сколько ещё можно записать: свободное место на диске данных приложения.
+    ///
+    /// Никаких потолков по длительности здесь нет — только честный ответ, когда место кончается.
+    private fun emitFreeSpace() {
+        try {
+            val stat = android.os.StatFs(filesDir.absolutePath)
+            RecordingChannel.emitStorage(stat.availableBytes)
+        } catch (e: Exception) {
+            Log.i(TAG, "свободное место не узнать: " + e.message)
+        }
+    }
+
+    /// Распознавание речи на самом телефоне, параллельно записи.
+    ///
+    /// Зачем: встроенное распознавание Android бесплатно, работает без сети (на новых версиях)
+    /// и слышит тихие минуты, которые облачный поток отбрасывает как шум. Его текст идёт в UI
+    /// тем же событием, что и облачный: человеку всё равно, кто услышал.
+    ///
+    /// На один микрофон два слушателя не встанут: пока AudioRecord пишет файл, SpeechRecognizer
+    /// может отказать («microphone busy»). Это не ошибка записи — тогда текст придёт из
+    /// облачного потока, и человек всё равно увидит расшифровку.
+    private fun startPhoneRecognition() {
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) return
+        try {
+            recognizer = SpeechRecognizer.createSpeechRecognizer(this)
+            recognizer?.setRecognitionListener(object : RecognitionListener {
+                override fun onPartialResults(partialResults: Bundle?) {
+                    emitRecognized(partialResults, final = false)
+                }
+
+                override fun onResults(results: Bundle?) {
+                    emitRecognized(results, final = true)
+                    // Слушаем дальше: разговор не заканчивается вместе с фразой.
+                    if (running && !paused) restartPhoneRecognition()
+                }
+
+                override fun onError(error: Int) {
+                    // NETWORK_TIMEOUT, NO_MATCH, BUSY и прочие — не повод останавливать запись.
+                    // Пишем в журнал и пробуем снова, пока идёт разговор.
+                    Log.i(TAG, "распознавание на телефоне: ошибка " + error)
+                    if (running && !paused) restartPhoneRecognition()
+                }
+
+                override fun onReadyForSpeech(params: Bundle?) {}
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {}
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+            restartPhoneRecognition()
+        } catch (e: Exception) {
+            // Распознавания нет — не беда: запись и облачный текст работают без него.
+            Log.i(TAG, "распознавание на телефоне недоступно: " + e.message)
+            recognizer = null
+        }
+    }
+
+    private fun restartPhoneRecognition() {
+        try {
+            recognizer?.cancel()
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            }
+            recognizer?.startListening(intent)
+        } catch (e: Exception) {
+            Log.i(TAG, "распознавание на телефоне не запустилось: " + e.message)
+        }
+    }
+
+    /// Отдаёт распознанную на телефоне фразу в UI.
+    ///
+    /// Таймкоды: телефон их не знает. Ставим приблизительные — по времени от старта записи,
+    /// чтобы фраза не выглядела вырванной из середины разговора.
+    private fun emitRecognized(bundle: Bundle?, final: Boolean) {
+        val list = bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: return
+        val text = list.firstOrNull()?.trim().orEmpty()
+        if (text.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val start = (now - startedAtMs - text.length * 60L) / 1000.0
+        val end = (now - startedAtMs) / 1000.0
+        RecordingChannel.emitPhoneText(text, maxOf(0.0, start), maxOf(0.0, end), final)
+    }
+
+    private fun stopPhoneRecognition() {
+        try {
+            recognizer?.stopListening()
+            recognizer?.destroy()
+        } catch (e: Exception) {
+            Log.i(TAG, "распознавание на телефоне не остановилось: " + e.message)
+        }
+        recognizer = null
+    }
+
     private fun stopRecording() {
+        stopPhoneRecognition()
         releaseWakeLock()
         running = false
         worker?.join(1_000)

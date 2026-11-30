@@ -183,7 +183,7 @@ async function start(){
   catch(e){say('Микрофон недоступен: '+(e&&e.name==='NotAllowedError'?'вы запретили доступ в браузере. ':'' )+micWhy(),true);return}
   // WAV собираем сами: браузеры дают webm/ogg, а сервер ждёт 16 кГц моно PCM.
   chunks=[];paused=false;t0=Date.now();
-  const ctx=new AudioContext({sampleRate:16000});
+  const ctx=new AudioContext({sampleRate:16000,latencyHint:'playback'});
   const src=ctx.createMediaStreamSource(media);
   const node=ctx.createScriptProcessor(4096,1,1);
   node.onaudioprocess=(e)=>{if(paused)return;chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)))};

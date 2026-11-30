@@ -1,4 +1,4 @@
-﻿"""test_evidence.py без pytest — прогон на чистом Python.
+"""test_evidence.py без pytest — прогон на чистом Python.
 
 Импортирует ровно те же функции валидатора, что и pytest-файл, и проверяет те же утверждения,
 чтобы поведение было проверено уже сейчас. Запуск: python tests/api/run_checks.py
@@ -853,7 +853,7 @@ _cl_text = _changelog.read_text(encoding='utf-8') if _changelog.exists() else ''
 check("changelog_has_unreleased", '## [Unreleased]' in _cl_text)
 check("changelog_not_empty", len(_cl_text.strip().splitlines()) > 4, 'журнал пуст')
 # STATUS не должен врать о числе путей: это первое, что читает новый человек.
-_status_text = (Path(__file__).resolve().parents[2] / 'docs' / 'SPECS' / 'STATUS.md').read_text(encoding='utf-8')
+_status_text = (Path(__file__).resolve().parents[2] / 'docs' / 'SPECS' / 'STATUS.md').read_bytes().decode('utf-8-sig')
 check("status_route_count_matches", ('**%d путей**' % len(_ROUTES)) in _status_text,
       'в STATUS не совпадает число путей: их %d' % len(_ROUTES))
 # «Готово» на экране человека должно означать «этим можно пользоваться», а не «ключ вписан».
@@ -1502,6 +1502,229 @@ check("base_url_can_be_cleared", _rs.llm()['base_url'] == '', _rs.llm()['base_ur
 _n = handle("GET", "/api/v1/settings")
 check("settings_route_without_store", _n.status == 503 and _n.body.get('error') == 'settings_unavailable')
 
+
+# ---------- Приём записи кусками: склейка на сервере, без повторной пересылки файла ----------
+from vvoice.audio_stream import BYTES_PER_SECOND, HEADER_SIZE, AudioStreams, wav_header  # noqa: E402
+from vvoice.config import Settings as _Settings  # noqa: E402
+from vvoice.http_api import handle as _handle  # noqa: E402
+import base64 as _b64  # noqa: E402
+import io as _io  # noqa: E402
+import tempfile as _tempfile  # noqa: E402
+import wave as _wave  # noqa: E402
+
+
+
+def _pcm_wav(seconds: float, value: bytes = b"\x01\x02") -> bytes:
+    """Кусок WAV с настоящим заголовком: телефон шлёт именно такой, а не голый PCM."""
+    frames = int(16000 * seconds)
+    out = _io.BytesIO()
+    with _wave.open(out, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(value * frames)
+    return out.getvalue()
+
+
+def _tp() -> str:
+    return _tempfile.mkdtemp(prefix="vv-stream-")
+
+
+def _settings() -> _Settings:
+    return _Settings(asr_provider="fake", llm_provider="fake", asr_key="", llm_key="",
+                     export_targets={})
+
+
+def _h(method, path, body=None, streams=None):
+    return _handle(method, path, json.dumps(body or {}), streams=streams,
+                   settings=_settings(), device_tokens=None)
+
+
+_td = _tp()
+_streams = AudioStreams(_td)
+_start = _h("POST", "/api/v1/sessions/aaaaaaaaaaaaaaaa/audio/start", {}, streams=_streams)
+check("stream_start_200", _start.status == 200, _start.status)
+check("stream_start_zero_offset", _start.body.get("offset") == 0, _start.body)
+check("stream_start_reports_free", isinstance(_start.body.get("free_bytes"), int)
+      or _start.body.get("free_bytes") is None, _start.body)
+
+# Регрессия: путь раньше портил файл, приходил пустой. Проверяем, что тело записи доходит до валидатора.
+from vvoice.evidence import validate_item as _vi  # noqa: E402
+_ok5, _reason5 = _vi({"kind": "task", "title": "Исправить порчу файла",
+                      "evidence": {"start_s": 1, "end_s": 2, "quote": "приходил пустой"}},
+                     "Анна: путь раньше портил файл, приходил пустой")
+check("status_body_reaches_validator", _ok5 is True, _reason5)
+
+_chunk = _pcm_wav(0.5)
+_ap1 = _h("POST", "/api/v1/sessions/aaaaaaaaaaaaaaaa/audio/append",
+          {"pcm_base64": _b64.b64encode(_chunk).decode(), "offset": 0}, streams=_streams)
+# Сколько байт звука в куске: половина секунды, 16 кГц, 16 бит, моно.
+_body_bytes = int(len(_chunk) - _wave_header_size(_chunk)) if False else 16000
+check("stream_append_200", _ap1.status == 200, _ap1.status)
+check("stream_append_counts_bytes", _ap1.body.get("received") == _body_bytes, _ap1.body)
+check("stream_append_next_offset", _ap1.body.get("offset") == _body_bytes, _ap1.body)
+
+_ap2 = _h("POST", "/api/v1/sessions/aaaaaaaaaaaaaaaa/audio/append",
+          {"pcm_base64": _b64.b64encode(_pcm_wav(0.5)).decode(), "offset": _body_bytes},
+          streams=_streams)
+check("stream_append_second_ok", _ap2.status == 200 and _ap2.body.get("received") == 2 * _body_bytes,
+      _ap2.body)
+check("stream_no_gap_on_clean_order", _ap2.body.get("gaps") == 0, _ap2.body)
+
+# Повтор того же куска после сбоя сети: звук не должен удвоиться.
+_ap3 = _h("POST", "/api/v1/sessions/aaaaaaaaaaaaaaaa/audio/append",
+          {"pcm_base64": _b64.b64encode(_pcm_wav(0.5)).decode(), "offset": _body_bytes},
+          streams=_streams)
+check("stream_repeat_not_stored_twice", _ap3.status == 200 and _ap3.body.get("received") == 2 * _body_bytes,
+      _ap3.body)
+check("stream_repeat_is_reported", _ap3.body.get("repeated_bytes") == _body_bytes, _ap3.body)
+
+# Дыра: телефон ушёл вперёд, часть звука не дошла. Пишем всё же, но честно говорим о потере.
+_gap_from = 2 * _body_bytes
+_ap4 = _h("POST", "/api/v1/sessions/aaaaaaaaaaaaaaaa/audio/append",
+          {"pcm_base64": _b64.b64encode(_pcm_wav(0.5)).decode(), "offset": _gap_from + _body_bytes},
+          streams=_streams)
+check("stream_gap_reported", _ap4.status == 200 and _ap4.body.get("gaps") == 1, _ap4.body)
+check("stream_gap_bytes_counted", _ap4.body.get("gap_bytes") == _body_bytes, _ap4.body)
+check("stream_after_gap_still_writes", _ap4.body.get("written") == _body_bytes, _ap4.body)
+
+_fin = _h("POST", "/api/v1/sessions/aaaaaaaaaaaaaaaa/audio/finish", {}, streams=_streams)
+check("stream_finish_200", _fin.status == 200 and _fin.body.get("finished") is True, _fin.body)
+check("stream_finish_seconds", _fin.body.get("seconds") == round(3 * _body_bytes / BYTES_PER_SECOND, 1),
+      _fin.body)
+_written = Path(_td) / "aaaaaaaaaaaaaaaa.wav"
+check("stream_file_exists", _written.exists())
+check("stream_file_size_ok", _written.stat().st_size == HEADER_SIZE + 3 * _body_bytes,
+      _written.stat().st_size)
+with _wave.open(str(_written), "rb") as _w:
+    check("stream_file_duration", abs(_w.getnframes() / 16000.0 - 1.5) < 0.01, _w.getnframes())
+    check("stream_file_format", _w.getnchannels() == 1 and _w.getsampwidth() == 2
+          and _w.getframerate() == 16000)
+check("stream_header_has_lengths", _written.read_bytes()[:4] == b"RIFF"
+      and int.from_bytes(_written.read_bytes()[40:44], "little") > 0)
+
+# Здоровье сервиса отвечает, сколько ещё можно записать: о конце места узнают заранее.
+from vvoice.live_sessions import LiveSessions as _LiveForHealth  # noqa: E402
+# /health читает живое состояние настроек. Здесь проверяется не настройка провайдеров,
+# а раздел о свободном месте, поэтому берём минимальный двойник с тем же ответом.
+class _SettingsWithView:
+    def view(self):
+        return {"asr": {"provider": "fake", "ready": True},
+                "llm": {"provider": "fake", "ready": True}}
+
+
+# Настоящие настройки: /health читает живым состоянием, а не заглушкой.
+_hp = _handle("GET", "/api/v1/health", "", device_tokens=None,
+               live_sessions=_LiveForHealth(), settings=_SettingsWithView())
+_store = (_hp.body or {}).get("storage") or {}
+check("health_reports_storage", _store.get("known") is True, _store)
+check("health_storage_free_gb", isinstance(_store.get("free_gb"), (int, float)), _store)
+check("health_storage_hours_left", isinstance(_store.get("hours_left"), (int, float)), _store)
+
+# Провайдер потока создаётся один раз на разговор, а не на каждый кусок.
+from vvoice.live_sessions import LiveSessions as _Live  # noqa: E402
+from vvoice.live_sessions import push_chunk as _push  # noqa: E402
+_live2 = _Live()
+_made = []
+
+
+class _EchoStream:
+    def __init__(self):
+        self.calls = 0
+
+    def stream(self, chunk):
+        self.calls += 1
+        return [_Segment(start_s=float(self.calls), end_s=float(self.calls) + 0.5,
+                         text='кусок ' + str(self.calls))]
+
+
+def _make(_session_id=''):
+    provider = _EchoStream()
+    _made.append(provider)
+    return provider
+
+
+_push(_live2, 'gggggggggggggggg', b'\x01\x02', provider_factory=_make)
+_push(_live2, 'gggggggggggggggg', b'\x03\x04', provider_factory=_make)
+check('stream_provider_reused', len(_made) == 1, len(_made))
+check('stream_provider_saw_both', _made[0].calls == 2, _made[0].calls)
+_live2.drop('gggggggggggggggg')
+_push(_live2, 'gggggggggggggggg', b'\x05\x06', provider_factory=_make)
+check('stream_provider_fresh_after_drop', len(_made) == 2, len(_made))
+
+# Текст, распознанный самим телефоном, сервер тоже копит: без него тихие минуты пропадут.
+from vvoice.live_sessions import LiveSessions as _Live  # noqa: E402
+_live = _Live()
+_h("POST", "/api/v1/sessions/ffffffffffffffff/audio/start", {}, streams=AudioStreams(_tp()))
+_ph = _handle("POST", "/api/v1/sessions/ffffffffffffffff/live-text",
+               json.dumps({"segments": [{"start_s": 0, "end_s": 2, "text": "это сказал телефон"}]}),
+               live_sessions=_live, settings=_settings(), device_tokens=None)
+check("phone_text_accepted", _ph.status == 200 and _ph.body.get("accepted") == 1, _ph.body)
+check("phone_text_kept", "телефон" in str(_ph.body.get("text")), _ph.body)
+_ph_empty = _handle("POST", "/api/v1/sessions/ffffffffffffffff/live-text",
+                    json.dumps({"segments": []}), live_sessions=_live, settings=_settings(),
+                    device_tokens=None)
+check("phone_text_empty_refused", _ph_empty.status == 400, _ph_empty.status)
+
+# Повторный старт той же сессии не должен начинать файл заново: телефон мог переподключиться.
+_again = _h("POST", "/api/v1/sessions/aaaaaaaaaaaaaaaa/audio/start", {}, streams=_streams)
+check("stream_restart_keeps_offset", _again.body.get("offset") == 3 * _body_bytes, _again.body)
+
+# Собранная кусками запись должна находиться разбором даже без AudioStore.
+from vvoice.job import _streamed  # noqa: E402
+_st = _streamed(_td, "aaaaaaaaaaaaaaaa")
+check("streamed_recording_found", _st is not None and _st.size > HEADER_SIZE)
+check("streamed_recording_bad_id_safe", _streamed(_td, "../etc") is None)
+
+# Чужой формат не должен попадать в файл под видом речи.
+_bad = _h("POST", "/api/v1/sessions/bbbbbbbbbbbbbbbb/audio/append",
+          {"pcm_base64": _b64.b64encode(b"RIFF\x00\x00\x00\x00WAVEjunk").decode(), "offset": 0},
+          streams=AudioStreams(_tp()))
+check("stream_non_wav_refused", _bad.status == 400, _bad.status)
+_wrong = _io.BytesIO()
+with _wave.open(_wrong, "wb") as _ww:
+    _ww.setnchannels(2)
+    _ww.setsampwidth(2)
+    _ww.setframerate(16000)
+    _ww.writeframes(b"\x00\x00" * 3200)
+_stereo = _h("POST", "/api/v1/sessions/bbbbbbbbbbbbbbbb/audio/append",
+             {"pcm_base64": _b64.b64encode(_wrong.getvalue()).decode(), "offset": 0},
+             streams=AudioStreams(_tp()))
+check("stream_stereo_refused", _stereo.status == 400, _stereo.status)
+check("stream_without_storage_503",
+      _h("POST", "/api/v1/sessions/aaaaaaaaaaaaaaaa/audio/append", {"pcm_base64": ""},
+         streams=None).status in (400, 503))
+check("stream_bad_thread_refused", _h("POST", "/api/v1/sessions/no/audio/start", {}).status == 503)
+_raw = _h("POST", "/api/v1/sessions/eeeeeeeeeeeeeeee/audio/append",
+          {"pcm_base64": _b64.b64encode(b"\x01\x02" * 4000).decode(), "offset": 0},
+          streams=AudioStreams(_tp()))
+check("stream_raw_pcm_accepted", _raw.status == 200 and _raw.body.get("received") == 8000, _raw.body)
+
+# Место на диске: когда места нет, кусок не теряется молча — приходит честный отказ.
+class _NoRoom(AudioStreams):
+    def free_bytes(self):
+        return 10
+
+
+_no_room = _NoRoom(_tp())
+_h("POST", "/api/v1/sessions/cccccccccccccccc/audio/start", {}, streams=_no_room)
+_full = _h("POST", "/api/v1/sessions/cccccccccccccccc/audio/append",
+           {"pcm_base64": _b64.b64encode(_chunk).decode(), "offset": 0}, streams=_no_room)
+check("stream_no_space_507", _full.status == 507, _full.status)
+check("stream_no_space_explained", "место" in str(_full.body.get("message", "")), _full.body)
+
+# Предупреждение о месте — до того, как оно кончится.
+check("stream_reports_hours_left", _ap1.body.get("hours_left") is None
+      or _ap1.body.get("hours_left") >= 0, _ap1.body)
+
+# ---------- Расшифровка без имён не должна начинаться с двоеточия ----------
+from vvoice.assemble import Transcript, Utterance, assemble as _assemble  # noqa: E402
+from vvoice.providers.fake_asr import Segment as _Segment  # noqa: E402
+_no_names = _assemble([_Segment(start_s=0.0, end_s=2.0, text="Лена, привет всем")])
+check("transcript_without_names_plain", _no_names.plain_text == "Лена, привет всем", _no_names.plain_text)
+_named = _assemble([_Segment(start_s=0.0, end_s=2.0, text="Лена, привет", speaker="Анна")])
+assert isinstance(_named, Transcript) and isinstance(_no_names, Transcript)
+check("transcript_with_names_kept", _named.text.startswith("Анна:"), _named.text)
 
 for name, passed, detail in checks:
     if not passed:

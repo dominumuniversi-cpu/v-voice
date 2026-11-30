@@ -26,6 +26,7 @@ from vvoice.runtime_settings import RuntimeSettings
 from vvoice.digest_store import DigestStore
 from vvoice.http_api import handle
 from vvoice.live_sessions import LiveSessions
+from vvoice.audio_stream import AudioStreams
 from vvoice.export_sender import send_request
 from vvoice.provider_factory import (IMPLEMENTED_LLM, PROTOCOL_TO_ASR, PROTOCOL_TO_LLM,
                                      describe as describe_providers, make_asr_factory)
@@ -154,6 +155,9 @@ def build_dependencies(settings: Settings, data_dir: Path) -> dict[str, Any]:
         'store': AudioStore(data_dir / 'audio'),
         'digests': DigestStore(data_dir / 'digests'),
         'live_sessions': LiveSessions(),
+        # Приём записи кусками: телефон пишет разговор по ходу, сервер складывает его в файл.
+        # Без этого длинная запись шла одним куском и обрывалась на «1:36».
+        'streams': AudioStreams(data_dir / 'audio'),
         # Распознавание речи: раньше сюда ничего не передавалось, и разбор не мог работать даже
         # с заполненным ключом. Теперь фабрика собирается из настроек, а отсутствие реализации
         # видно в /health, а не в молчаливом «ничего не произошло».
@@ -351,13 +355,16 @@ class Handler(BaseHTTPRequestHandler):
         print('%s %s' % (self.command, _safe_path(self.path)))
 
 
-def make_server(host: str, port: int, settings: Settings, data_dir: str | Path) -> ThreadingHTTPServer:
+def make_server(host: str, port: int, settings: Settings, data_dir: str | Path,
+                deps: dict[str, Any] | None = None) -> ThreadingHTTPServer:
     """Поднимает сервер, но не запускает его: так его можно проверить в тестах.
 
     data_dir принимает и строку, и Path: вызывающий код приходит разный (в тестах mkdtemp
     отдаёт строку), и отказываться от неё из-за типа — ловушка для того, кто просто хочет запустить.
+    deps можно передать готовые: служба собирает их один раз на старте, а не на каждый запрос.
     """
-    deps = build_dependencies(settings, Path(data_dir))
+    if deps is None:
+        deps = build_dependencies(settings, Path(data_dir))
     handler = type('BoundHandler', (Handler,), {'deps': deps, 'settings': settings})
     return ThreadingHTTPServer((host, port), handler)
 
@@ -410,7 +417,11 @@ def main() -> int:
                   '(список ключей устройств через запятую) или слушайте только свой компьютер '
                   '(VV_HOST=127.0.0.1).')
             return 2
-    make_server(host, port, settings, data_dir).serve_forever()
+    # Зависимости собираются один раз здесь, а не в каждом запросе: иначе экран настроек
+    # и разбор работают с разными списками подключений, и выбор «рабочей связки» живёт до первой
+    # перезагрузки контейнера. Заодно негодная сборка падает на старте, а не у человека.
+    deps = build_dependencies(settings, data_dir)
+    make_server(host, port, settings, data_dir, deps).serve_forever()
     return 0
 
 

@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .evidence import validate_item
+from .providers.wav_tools import WavRejected, read_wav
 from .models_check import check_models, list_models
 from .sessions import create_session, is_session_id
 from .digest_store import DigestStore
@@ -70,6 +71,22 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "/api/v1/sessions/{session_id}/analyze": ("POST",),
     # Кусок звука для живого текста. Отдельный путь: ответ содержит только текст, без разбора.
     "/api/v1/sessions/{session_id}/stream": ("POST",),
+    # Приём записи кусками по ходу разговора. Три пути, потому что у каждого своё состояние:
+    # открыть файл, дописать кусок, закрыть. Ответ — «сколько всего принято».
+    "/api/v1/sessions/{session_id}/audio/start": ("POST",),
+    "/api/v1/sessions/{session_id}/audio/append": ("POST",),
+    "/api/v1/sessions/{session_id}/audio/finish": ("POST",),
+    # Диктофон на телефоне расшифровывает сам: его текст надо доложить, иначе итоговая
+    # расшифровка после «Стоп» не увидит сказанного за тихие минуты.
+    "/api/v1/sessions/{session_id}/live-text": ("POST",),
+    # Приём записи кусками по ходу разговора. Отдельные три пути, потому что у каждого своё
+    # состояние: открыть файл, дописать кусок, закрыть. Ответ — «сколько всего принято».
+    "/api/v1/sessions/{session_id}/audio/start": ("POST",),
+    "/api/v1/sessions/{session_id}/audio/append": ("POST",),
+    "/api/v1/sessions/{session_id}/audio/finish": ("POST",),
+    # Диктофон на телефоне расшифровывает сам: его текст надо доложить, иначе итоговая
+    # расшифровка после «Стоп» не увидит сказанного за тихие минуты.
+    "/api/v1/sessions/{session_id}/live-text": ("POST",),
     # Отправка одобренных задач наружу (Helper, Jira, Bitrix24, webhook).
     "/api/v1/sessions/{session_id}/export": ("POST",),
     # Скачивание расшифровки в привычном формате: человек уносит разговор с собой.
@@ -88,6 +105,10 @@ _TEMPLATED: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"^/api/v1/sessions/([A-Za-z0-9_-]{1,64})/digest$"), "/api/v1/sessions/{session_id}/digest"),
     (re.compile(r"^/api/v1/sessions/([A-Za-z0-9_-]{1,64})/analyze$"), "/api/v1/sessions/{session_id}/analyze"),
     (re.compile(r"^/api/v1/sessions/([A-Za-z0-9_-]{1,64})/stream$"), "/api/v1/sessions/{session_id}/stream"),
+    (re.compile(r"^/api/v1/sessions/([A-Za-z0-9_-]{1,64})/audio/start$"), "/api/v1/sessions/{session_id}/audio/start"),
+    (re.compile(r"^/api/v1/sessions/([A-Za-z0-9_-]{1,64})/audio/append$"), "/api/v1/sessions/{session_id}/audio/append"),
+    (re.compile(r"^/api/v1/sessions/([A-Za-z0-9_-]{1,64})/audio/finish$"), "/api/v1/sessions/{session_id}/audio/finish"),
+    (re.compile(r"^/api/v1/sessions/([A-Za-z0-9_-]{1,64})/live-text$"), "/api/v1/sessions/{session_id}/live-text"),
     (re.compile(r"^/api/v1/sessions/([A-Za-z0-9_-]{1,64})/export$"), "/api/v1/sessions/{session_id}/export"),
     # Без этой строки скачивание расшифровки (TXT/SRT/JSON) отвечало 404 на любой запрос.
     (re.compile(r"^/api/v1/sessions/([A-Za-z0-9_-]{1,64})/transcript$"), "/api/v1/sessions/{session_id}/transcript"),
@@ -192,6 +213,98 @@ def _save_connections(connections: Any, connections_file: Any) -> None:
     connections_file.save(snapshot['items'], snapshot['active'])
 
 
+def _storage_summary(settings: Any) -> dict:
+    """Сколько места осталось под записи. Час разговора — около 115 МБ."""
+    import shutil
+
+    from .records import records_dir
+
+    try:
+        root = records_dir()
+        root.mkdir(parents=True, exist_ok=True)
+        usage = shutil.disk_usage(str(root))
+    except OSError:
+        return {"known": False, "message": "Свободное место на сервере узнать не удалось."}
+    per_hour = 32000 * 3600
+    hours = usage.free / per_hour
+    # Предупреждаем за час до конца: записи идут долго, а место кончается мгновенно.
+    warn = hours < 1.5
+    return {"known": True, "free_gb": round(usage.free / (1024 ** 3), 1),
+            "used_gb": round((usage.total - usage.free) / (1024 ** 3), 1),
+            "hours_left": round(hours, 1), "warn": warn,
+            "message": ("На сервере мало места: хватит примерно на %.0f ч записи." % hours) if warn
+                       else ""}
+
+
+def _audio_stream(template: str, session_id: str, payload: dict[str, Any], streams: Any) -> Response:
+    """Приём записи кусками: открыть, дописать, закрыть.
+
+    Почему отдельная функция: телефон пишет разговор час и не должен пересылать его заново
+    одним JSON. Здесь только «сколько принято» и честная новость о месте на диске.
+    """
+    if streams is None:
+        return Response(503, {"error": "storage_unavailable",
+                              "message": "Сервер не настроен принимать звук по ходу разговора."})
+    if not is_session_id(session_id):
+        return _bad_request("Неверный идентификатор сессии")
+
+    if template.endswith("/audio/start"):
+        state = streams.start(session_id)
+        return Response(200, {"session_id": session_id, "offset": state.received,
+                              "ready": True, "free_bytes": streams.free_bytes(),
+                              "hours_left": streams.hours_left()})
+
+    if template.endswith("/audio/finish"):
+        answer = streams.finish(session_id)
+        answer["session_id"] = session_id
+        return Response(200, answer)
+
+    encoded = payload.get("pcm_base64")
+    if not isinstance(encoded, str) or not encoded.strip():
+        return _bad_request("Нужен pcm_base64: кусок звука в base64")
+    try:
+        pcm = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError):
+        return _bad_request("pcm_base64 не является корректным base64")
+    if not pcm:
+        return _bad_request("Пустой кусок звука")
+    # Заголовок WAV есть — раскрываем его: телефон может прислать и так, и голым звуком.
+    # Всё, что не сходится с нашим форматом, отклоняется: мусор в файле потом выдал бы себя за речь.
+    if pcm[:4] == b"RIFF" and pcm[8:12] == b"WAVE":
+        try:
+            header = read_wav(pcm)
+        except WavRejected as exc:
+            return _bad_request("Кусок не годится: " + str(exc))
+        if header.channels != 1 or header.width * 8 != 16:
+            return _bad_request("Нужен PCM 16 бит, один канал")
+        body = header.pcm
+    else:
+        # Голый PCM 16 бит: заголовка нет, формат задан протоколом.
+        body = pcm
+    if not body:
+        return _bad_request("В куске нет звука: только заголовок WAV")
+    raw_offset = payload.get("offset", 0)
+    try:
+        offset = int(raw_offset) if raw_offset is not None else 0
+    except (TypeError, ValueError):
+        return _bad_request("offset должен быть числом байт")
+    if offset < 0:
+        return _bad_request("offset не может быть отрицательным")
+
+    # Место кончается — говорим об этом ДО того, как кусок потеряется. Отказываем только тогда,
+    # когда писать уже некуда: молчаливая потеря последних минут разговора хуже честного отказа.
+    free = streams.free_bytes()
+    if free is not None and free < len(body):
+        return Response(507, {"error": "insufficient_storage", "kind": "disk",
+                              "message": "На сервере кончилось место: последние " +
+                                         str(round(len(body) / 1024)) + " КБ звука не записаны. "
+                                         "Освободите место — запись на телефоне цела.",
+                              "free_bytes": free, "offset": streams.start(session_id).received})
+    answer = streams.append(session_id, body, offset)
+    answer["session_id"] = session_id
+    return Response(200, answer)
+
+
 def handle(method: str, path: str, raw_body: str = "", *, sender: Any = None,
            store: "AudioStore | None" = None,
            digests: "DigestStore | None" = None,
@@ -210,7 +323,8 @@ def handle(method: str, path: str, raw_body: str = "", *, sender: Any = None,
            settings_file: Any = None,
            connections_file: Any = None,
            asr_env: str = '',
-           llm_env: str = '') -> Response:
+           llm_env: str = '',
+           streams: Any = None) -> Response:
     """Единственная точка входа: метод, путь, тело. Никаких глобальных состояний."""
     template, param = _route(path)
     allowed = ROUTES.get(template) if template else None
@@ -290,7 +404,7 @@ def handle(method: str, path: str, raw_body: str = "", *, sender: Any = None,
                     live["asr"]["ready"] = False
                     live["asr"]["refusal"] = refusal
             return Response(200, {"status": "ok", "service": "v-voice", "version": "1",
-                                  "settings": live})
+                                  "settings": live, "storage": _storage_summary(settings)})
         if path == "/api/v1/presets":
             # Старые пресеты (шаблоны задач) и новые (связки моделей) в одном ответе: два разных
             # пути к одному понятию — это две правды, и одна из них обязательно отстанет.
@@ -459,6 +573,39 @@ def handle(method: str, path: str, raw_body: str = "", *, sender: Any = None,
                           provider_factory=recognizer, call_llm=call_llm, gate=gate,
                           members_only=payload.get('members_only') is True)
         return Response(outcome.status, _with_cost(outcome.body, asr_price_per_hour, budget_per_meeting))
+
+    if template in ("/api/v1/sessions/{session_id}/audio/start",
+                    "/api/v1/sessions/{session_id}/audio/append",
+                    "/api/v1/sessions/{session_id}/audio/finish"):
+        return _audio_stream(template, param, payload, streams)
+
+    if template == "/api/v1/sessions/{session_id}/live-text":
+        # Телефон расшифровал сам: это его текст, а не наша догадка. Копим по сессии, чтобы
+        # итоговая расшифровка после «Стоп» увидела и эти слова.
+        segments = payload.get("segments")
+        if not isinstance(segments, list) or not segments:
+            return _bad_request("Нужен непустой список segments")
+        if live_sessions is None:
+            return Response(503, {"error": "pipeline_unavailable",
+                                  "message": "Сервер не хранит состояние живого потока."})
+        from .providers.fake_asr import Segment
+        added = 0
+        state = live_sessions.state_for(param)
+        for item in segments[:200]:
+            if not isinstance(item, dict):
+                continue
+            text = str(item.get("text") or "").strip()
+            if not text:
+                continue
+            try:
+                start = float(item.get("start_s") or 0.0)
+                end = float(item.get("end_s") or start)
+            except (TypeError, ValueError):
+                continue
+            # Метку «Голос N» не выдумываем: на телефоне голоса не различаются.
+            state.live.push([Segment(start_s=start, end_s=max(start, end), text=text)])
+            added += 1
+        return Response(200, {"accepted": added, "text": state.live.display_text()})
 
     if template == "/api/v1/sessions/{session_id}/stream":
         if recognizer is None:
