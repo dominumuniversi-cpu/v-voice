@@ -58,16 +58,18 @@ def _read(request: urllib.request.Request) -> dict[str, Any]:
             detail = str(data.get('message') or data.get('error') or data.get('detail') or '')
         except Exception:  # noqa: BLE001 — тело ошибки не обязано быть JSON
             detail = ''
-        raise CloudError(exc.code, 'облако отказало (' + str(exc.code) + ')'
-                         + (': ' + detail if detail else '')) from exc
+        # CloudError(message, code): сообщение первым, код вторым. Раньше аргументы стояли наоборот,
+        # и в поле code уезжал текст — экран не мог понять, что за отказ.
+        raise CloudError('облако отказало (' + str(exc.code) + ')'
+                         + (': ' + detail if detail else ''), exc.code) from exc
     except urllib.error.URLError as exc:
-        raise CloudError(0, 'облако недоступно: ' + str(exc.reason)) from exc
+        raise CloudError('облако недоступно: ' + str(exc.reason), 0) from exc
     if not raw.strip():
         return {}
     try:
         return json.loads(raw)
     except json.JSONDecodeError as exc:
-        raise CloudError(0, 'облако ответило не JSON вместо расшифровки') from exc
+        raise CloudError('облако ответило не JSON вместо расшифровки', 0) from exc
 
 
 def _speaker(value: Any) -> str | None:
@@ -327,7 +329,7 @@ class GladiaAsr:
         poll_url = str(started.get('result_url') or (self.base_url.rstrip('/') + '/pre-recorded/' + job_id
                                                     if job_id else ''))
         if not poll_url:
-            raise CloudError(0, 'Gladia не выдала номер задачи распознавания')
+            raise CloudError('Gladia не выдала номер задачи распознавания', 0)
         deadline = time.monotonic() + self.poll_limit_s
         while time.monotonic() < deadline:
             job = _get_json(poll_url, headers)

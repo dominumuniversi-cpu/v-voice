@@ -557,6 +557,20 @@ _r_tiny = _analyze(_tiny_id, store=_tiny_store, digests=_dg_tiny,
 check("analyze_empty_audio_422", _r_tiny.status == 422 and _r_tiny.body.get("error") == "audio_empty",
       (_r_tiny.status, _r_tiny.body.get("error")))
 
+# Отказ облака с кодом не должен ронять обработчик: в CloudError поле code — текст, а ЧИСЛО — status.
+# Раньше int(текст) падал и сервер обрывал соединение (nginx отдавал 502 вместо ответа).
+from vvoice.errors import explain_digest_failure as _why  # noqa: E402
+from vvoice.providers.cloud_asr import CloudError as _CloudError  # noqa: E402
+_cloud408 = _why(_CloudError('облако отказало (408)', 408))
+check("cloud_error_408_is_network", _cloud408.get('kind') == 'network', _cloud408)
+_cloud_text = _why(_CloudError('облако отказало (408)', 0))
+check("cloud_error_text_only_network", _cloud_text.get('kind') == 'network', _cloud_text)
+_cloud_401 = _why(_CloudError('облако отказало (401): неверный ключ', 401))
+check("cloud_error_401_is_provider", _cloud_401.get('kind') == 'provider', _cloud_401)
+_str_code = _why(type('E', (Exception,), {'code': '429'})('лимит'))
+check("str_code_understood", _str_code.get('kind') == 'network', _str_code)
+check("wrong_code_type_survives", _why(ValueError('boom')).get('kind') == 'internal')
+
 _not_allowed = _handle("GET", "/api/v1/sessions/" + _sid + "/analyze")
 check("analyze_route_get_forbidden", _not_allowed.status == 405)
 # Живой поток: состояние по сессии, вытеснение старых, честные отказы.

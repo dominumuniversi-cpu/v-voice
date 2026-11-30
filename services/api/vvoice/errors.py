@@ -33,6 +33,19 @@ def scrub(text: str) -> str:
     return _SECRET_PATTERN.sub(lambda m: m.group(1) + m.group(2) + "***", headers_gone)
 
 
+def _status_code(exc: BaseException) -> int:
+    """Числовой код отказа сервиса. Нет числа — 0, и дальше решает текст ошибки."""
+    for field in ("status", "code", "status_code"):
+        value = getattr(exc, field, None)
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, int):
+            return value
+        if isinstance(value, str) and value.strip().isdigit():
+            return int(value.strip())
+    return 0
+
+
 def explain_digest_failure(exc: BaseException) -> dict[str, str]:
     """Причина сбоя разбора словами человека.
 
@@ -44,10 +57,15 @@ def explain_digest_failure(exc: BaseException) -> dict[str, str]:
     raw = scrub(str(exc) or type(exc).__name__)
     low = (raw + " " + type(exc).__name__).lower()
     # Отказ облака приходит с кодом: по коду слова точнее, чем по тексту («облако отказало (401)»).
-    code = int(getattr(exc, "code", 0) or 0)
+    # code бывает и числом, и словом: у нашего `CloudError` в поле code лежит ЧЕЛОВЕЧЕСКИЙ текст,
+    # а числовой отказ — в status. int() на тексте падал, и сервер обрывал соединение без ответа.
+    code = _status_code(exc)
     if code in (401, 403):
         return {"message": "Сервис отклонил ключ. Запись сохранена; проверьте ключ на экране настроек.",
                 "kind": "provider", "detail": raw[:300]}
+    if code == 408:
+        return {"message": "Сервис распознавания не успел ответить. Запись сохранена, разбор можно повторить.",
+                "kind": "network", "detail": raw[:300]}
     if code == 429:
         return {"message": "У сервиса кончился лимит или он просит подождать. Запись сохранена, разбор можно повторить позже.",
                 "kind": "network", "detail": raw[:300]}
