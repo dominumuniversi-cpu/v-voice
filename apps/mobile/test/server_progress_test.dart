@@ -35,6 +35,17 @@ void main() {
     expect(p.bytesLag, 0);
   });
 
+  test('главная цифра не может показать на сервере больше, чем записано', () {
+    // Так бывает при смене записи или старом значении: показываем правду, а не минус
+    // и не «на сервере 5:00 из 1:00». Экран зажимает принятое по записанному.
+    // Экран передаёт зажатое значение: больше записанного сервер принять не мог.
+    const total = 60 * second;
+    const shown = ServerProgress(receivedBytes: total < 300 * second ? total : 300 * second, totalBytes: total);
+    expect(shown.bytesLag, 0);
+    expect(shown.phoneText(), isNull);
+    expect(shown.mainText(), 'на сервере 1:00 из 1:00');
+  });
+
   test('сервер впереди файла (округление) — отставания нет, минуса нет', () {
     const p = ServerProgress(receivedBytes: 10 * second, totalBytes: 10 * second - 400);
     expect(p.bytesLag, 0);

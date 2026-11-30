@@ -127,9 +127,11 @@ class RecordingController {
   }
 
   /// Новая запись — новые счётчики: прошлое «всё на сервере» к ней не относится.
-  void forgetAccepted() => acceptedByServer = '';
+  void forgetAccepted() {
+    acceptedByServer = '';
+    acceptedPath = '';
+  }
 
-  /// Спросить у службы, дослала ли она разговор целиком, и запомнить ответ.
   /// Сколько звука сервер уже принял по записям, которые дослала служба, байт.
   ///
   /// Считается только для закрытого приёма: пока звук идёт, честного объёма у службы нет.
@@ -138,6 +140,9 @@ class RecordingController {
     if (acceptedByServer.isEmpty) return -1;
     final path = await _lastAcceptedPath();
     if (path.isEmpty) return -1;
+    // Принят другой разговор? Тогда про эту запись служба ничего не знает, и подставлять
+    // размер прошлого файла в цифру «на сервере» нельзя: новая запись покажется уже доехавшей.
+    if (path != acceptedPath) return -1;
     final size = await fileSizeOf(path);
     return size > 44 ? size - 44 : 0;
   }
@@ -145,6 +150,7 @@ class RecordingController {
   /// Путь к записи, которую служба довезла целиком (его же она отдала событием "saved").
   Future<String> _lastAcceptedPath() async => lastSavedPath;
 
+  /// Спросить у службы, дослала ли она разговор целиком, и запомнить ответ.
   Future<String> refreshAccepted() async {
     final session = await bridge.acceptedSession();
     if (session.isNotEmpty) acceptedByServer = session;
@@ -154,6 +160,10 @@ class RecordingController {
   /// Путь к последней сохранённой записи (пустой, пока ничего не сохранено).
   /// Нужен, чтобы разбор знал, какую запись отправлять на сервер.
   String lastSavedPath = '';
+
+  /// Какой файл служба признала принятым целиком.Служит привязкой для acceptedBytes():
+  /// цифра «на сервере» относится к конкретной записи, а не к приложению вообще.
+  String acceptedPath = '';
 
   /// Последний кусок звука от натива (PCM 16 бит) и счётчик полученных кусков.
   /// Верхний слой забирает кусок и отправляет его на сервер; контроллер сам ничего не отправляет.
@@ -249,6 +259,7 @@ class RecordingController {
         final path = event['path'] as String?;
         if (path != null && path.isNotEmpty) {
           lastSavedPath = path;
+          acceptedPath = path;
           final ms = event['duration_ms'];
           lastDurationMs = ms is num ? ms.toInt() : 0;
           _emit();

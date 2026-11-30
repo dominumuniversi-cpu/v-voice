@@ -125,12 +125,36 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
   }
 
   /// Секунды как «1:36»: человек сверяет эту строку со временем разговора, а не с числом байт.
+  /// Текст строки состояния записи: «<время> записано · на сервере N из M · отставание X».
+  ///
+  /// Таймер — это время записи; «на сервере» — сколько звука сервер принял. Две разные
+  /// величины в одной строке нарочно: рядом видно, отстаёт ли отправка и насколько.
+  String _statusLine(RecordingController c, int seconds) {
+    final progress = _serverProgress(c);
+    final parts = <String>[];
+    // Время записи берём из крупного таймера экрана: в контроллере длительность приходит
+    // только событием "saved", то есть уже после «Стоп», а во время записи там ноль.
+    if (seconds > 0) parts.add('записано ' + mmss(seconds * 32000));
+    parts.add(progress.mainText());
+    final lag = progress.lagText();
+    if (lag != null) parts.add(lag);
+    if (c.phoneText.isNotEmpty) parts.add('телефон слышит: "' + c.phoneText + '"');
+    return parts.join(' · ');
+  }
+
   /// Цифры приёма для экрана: сколько на сервере и сколько всего записано.
   ///
   /// Итого — не таймер, а факт: размер файла записи на телефоне. Таймер врёт при
   /// паузах и обрывах, а файл — нет.
-  ServerProgress _serverProgress(RecordingController c) =>
-      ServerProgress(receivedBytes: c.serverReceivedBytes, totalBytes: c.localBytes);
+  ServerProgress _serverProgress(RecordingController c) {
+    final total = c.localBytes;
+    final received = c.serverReceivedBytes;
+    // Страховка от вранья: сервер не может принять больше, чем записано. Если цифры
+    // разъехались (смена записи, старое значение), главная цифра не должна выглядеть
+    // как «на сервере 5:00 из 1:00» — лучше показать меньше, но правду.
+    final safe = received < 0 ? -1 : (received > total ? total : received);
+    return ServerProgress(receivedBytes: safe, totalBytes: total);
+  }
 
   /// Открывает разбор: сначала убеждается, что запись отправлена, иначе разбирать нечего.
   Future<void> _openDigest(ApiClient api) async {
@@ -812,27 +836,14 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
                   child: Text(c.liveWarning,
                       style: const TextStyle(fontSize: 13, color: VVTheme.warnSoft)),
                 ),
-              // Пока идёт запись: главная цифра — «на сервере N из M», а не только N.
-              // Без «из M» отставание выглядело как сбой, а не как очередь на отправку.
+              // Пока идёт запись: главная цифра — «на сервере N из M», рядом таймер записи.
+              // Раньше показывалось только N, без «из M»: отставание выглядело как сбой.
+              // Строка одна: новых элементов на экране не заводим, только уточняем текст.
               if (recording && c.state == RecordingState.recording)
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
                   child: Text(
-                    _serverProgress(c).mainText() +
-                        (c.phoneText.isEmpty ? '' : ' · телефон слышит: "' + c.phoneText + '"'),
-                    style: const TextStyle(fontSize: 13, color: VVTheme.inkMuted),
-                  ),
-                ),
-              // Таймер идёт отдельно от цифры сервера — это время записи, а не время приёма.
-              if (recording && c.state == RecordingState.recording)
-                Padding(
-                  padding: const EdgeInsets.only(top: 4),
-                  child: Text(
-                    c.elapsedText() +
-                        ' записано' +
-                        (_serverProgress(c).lagText() == null
-                            ? ''
-                            : ' · ' + _serverProgress(c).lagText()!),
+                    _statusLine(c, session.seconds),
                     style: TextStyle(
                       fontSize: 13,
                       // Разрыв больше минуты — подпись заметная, но без красного крика:
