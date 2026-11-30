@@ -60,6 +60,26 @@ class FakeBridge implements RecordingBridge {
     return 'ok';
   }
 
+  int syncRequests = 0;
+  String syncBase = '';
+  String syncToken = '';
+  /// Какой разговор служба записи уже довезла целиком. Пусто — ничего не довезла.
+  String accepted = '';
+
+  @override
+  Future<void> requestSync() async {
+    syncRequests++;
+  }
+
+  @override
+  Future<void> putSyncConfig(String baseUrl, String deviceToken) async {
+    syncBase = baseUrl;
+    syncToken = deviceToken;
+  }
+
+  @override
+  Future<String> acceptedSession() async => accepted;
+
   void push(Map<String, dynamic> event) => _events.add(event);
   Future<void> close() => _events.close();
 }
@@ -83,6 +103,20 @@ void main() {
       await controller.start();
       expect(controller.state, RecordingState.recording);
       expect(bridge.startCalls, 1);
+    });
+
+    test('служба довезла разговор — экран это видит', () async {
+      bridge.accepted = 'abc123';
+      final session = await controller.refreshAccepted();
+      expect(session, 'abc123');
+      expect(controller.acceptedByServer, 'abc123');
+    });
+
+    test('новая запись забывает прошлое «всё на сервере»', () async {
+      bridge.accepted = 'abc123';
+      await controller.refreshAccepted();
+      controller.forgetAccepted();
+      expect(controller.acceptedByServer, isEmpty);
     });
 
     test('уровень микрофона доходит до экрана', () async {
