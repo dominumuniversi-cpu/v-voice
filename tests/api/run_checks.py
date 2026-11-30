@@ -1814,6 +1814,9 @@ _after_finish = (Path(_done_dir) / "dddddddddddddddd.wav").stat().st_size
 check("stream_closed_file_not_grown", _after_finish == _size_at_finish, (_size_at_finish, _after_finish))
 _reopen = _h("POST", "/api/v1/sessions/dddddddddddddddd/audio/start", {}, streams=_done)
 check("stream_closed_start_refused", _reopen.status == 409, _reopen.status)
+# Повторный finish не переписывает заголовок, который уже читает разбор.
+_fin2 = _h("POST", "/api/v1/sessions/dddddddddddddddd/audio/finish", {}, streams=_done)
+check("stream_closed_finish_refused", _fin2.status == 409, _fin2.status)
 # Перезапуск сервера: закрытость должна помниться, иначе телефон начнёт писать заново.
 _restart = AudioStreams(_done_dir)
 check("stream_closed_survives_restart", _restart.is_finished("dddddddddddddddd") is True)

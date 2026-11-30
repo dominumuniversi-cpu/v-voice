@@ -119,6 +119,14 @@ class RecordingController {
   Future<void> putSyncConfig(String baseUrl, String deviceToken) =>
       bridge.putSyncConfig(baseUrl, deviceToken);
 
+  /// Запоминает, что звук этой записи уже целиком на сервере. Экран больше не возит её заново.
+  void markAccepted(String session) {
+    if (session.isNotEmpty) acceptedByServer = session;
+  }
+
+  /// Новая запись — новые счётчики: прошлое «всё на сервере» к ней не относится.
+  void forgetAccepted() => acceptedByServer = '';
+
   /// Спросить у службы, дослала ли она разговор целиком, и запомнить ответ.
   Future<String> refreshAccepted() async {
     final session = await bridge.acceptedSession();

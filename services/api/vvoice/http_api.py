@@ -252,6 +252,10 @@ def _audio_stream(template: str, session_id: str, payload: dict[str, Any], strea
                               "hours_left": streams.hours_left()})
 
     if template.endswith("/audio/finish"):
+        if streams.is_finished(session_id):
+            # Разбор уже читает этот файл: переписывать ему заголовок под руками нельзя.
+            return Response(409, {"error": "already_finished", "session_id": session_id,
+                                  "message": "Эта запись уже разобрана: приём уже закрыт."})
         answer = streams.finish(session_id)
         answer["session_id"] = session_id
         return Response(200, answer)

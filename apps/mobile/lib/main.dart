@@ -307,12 +307,13 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
   Future<bool> _runningSync(ApiClient api) async {
     final path = widget.controller.lastSavedPath;
     if (path.isEmpty) return true;
-    // Служба записи дослала весь файл сама — второй раз те же байты на сервер не отправляем:
-    // сессию она уже закрыла, и повтор открыл бы новую с той же записью.
-    if (widget.controller.acceptedByServer.isNotEmpty && _audioOffset == null) return true;
     // Запись сменилась (новый файл) — старый указатель про другую запись ничего не значит.
+    // Сначала это, потом «всё уже на сервере»: служба могла закрыть ПРОШЛУЮ сессию, и с новым
+    // файлом это означало бы «отправлять нечего» — а новая встреча осталась бы на телефоне.
     if (_audioPath != path) _forgetAudioStream();
     _audioPath = path;
+    // Служба записи дослала этот файл сама — второй раз те же байты на сервер не отправляем.
+    if (widget.controller.acceptedByServer.isNotEmpty && _audioOffset == null) return true;
     final sessionId = _liveSessionId ??= await api.openSession();
     if (sessionId == null) return false;
     var offset = _audioOffset ??= await api.startRecordingAudio(sessionId);
@@ -397,6 +398,8 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
     _audioOffset = null;
     _liveSessionId = null;
     _audioPath = '';
+    // «Звук уже на сервере» — про прошлую запись: к новой оно не относится.
+    widget.controller.forgetAccepted();
   }
 
   /// Идущий догон звука. Второй проход не запускается — ждущий получает этот же результат.
