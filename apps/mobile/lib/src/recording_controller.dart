@@ -122,8 +122,13 @@ class RecordingController {
       bridge.putSyncConfig(baseUrl, deviceToken);
 
   /// Запоминает, что звук этой записи уже целиком на сервере. Экран больше не возит её заново.
+  ///
+  /// Привязка к файлу ставится здесь же: цифра «на сервере» относится к конкретной записи,
+  /// и брать её от прошлого разговора нельзя — на экране вышло бы «на сервере 22:00 из 0:03».
   void markAccepted(String session) {
-    if (session.isNotEmpty) acceptedByServer = session;
+    if (session.isEmpty) return;
+    acceptedByServer = session;
+    acceptedPath = lastSavedPath;
   }
 
   /// Новая запись — новые счётчики: прошлое «всё на сервере» к ней не относится.
@@ -153,7 +158,7 @@ class RecordingController {
   /// Спросить у службы, дослала ли она разговор целиком, и запомнить ответ.
   Future<String> refreshAccepted() async {
     final session = await bridge.acceptedSession();
-    if (session.isNotEmpty) acceptedByServer = session;
+    if (session.isNotEmpty) markAccepted(session);
     return acceptedByServer;
   }
 
@@ -161,7 +166,7 @@ class RecordingController {
   /// Нужен, чтобы разбор знал, какую запись отправлять на сервер.
   String lastSavedPath = '';
 
-  /// Какой файл служба признала принятым целиком.Служит привязкой для acceptedBytes():
+  /// Какой файл служба признала принятым целиком. Служит привязкой для acceptedBytes():
   /// цифра «на сервере» относится к конкретной записи, а не к приложению вообще.
   String acceptedPath = '';
 

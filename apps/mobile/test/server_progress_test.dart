@@ -38,9 +38,9 @@ void main() {
   test('главная цифра не может показать на сервере больше, чем записано', () {
     // Так бывает при смене записи или старом значении: показываем правду, а не минус
     // и не «на сервере 5:00 из 1:00». Экран зажимает принятое по записанному.
-    // Экран передаёт зажатое значение: больше записанного сервер принять не мог.
-    const total = 60 * second;
-    const shown = ServerProgress(receivedBytes: total < 300 * second ? total : 300 * second, totalBytes: total);
+    // Модель сама не даёт серверу «принять» больше, чем записано.
+    const shown = ServerProgress(receivedBytes: 300 * second, totalBytes: 60 * second);
+    expect(shown.receivedBytes, 60 * second);
     expect(shown.bytesLag, 0);
     expect(shown.phoneText(), isNull);
     expect(shown.mainText(), 'на сервере 1:00 из 1:00');

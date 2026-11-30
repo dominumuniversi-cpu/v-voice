@@ -10,7 +10,14 @@ class ServerProgress {
   /// Сколько звука телефон уже записал на диск (тоже без заголовка).
   final int totalBytes;
 
-  const ServerProgress({required this.receivedBytes, required this.totalBytes});
+  /// Принятое не может превышать записанное: сервер не примет больше, чем ему дали.
+  ///
+  /// Зажим живёт здесь, а не на экране: экран один, а считать по этим цифрам могут
+  /// и уведомление, и журнал. Заодно его видит тест — на глаз такое не проверишь.
+  const ServerProgress({required int receivedBytes, required this.totalBytes})
+      : receivedBytes = receivedBytes < 0
+            ? -1
+            : (receivedBytes > totalBytes ? totalBytes : receivedBytes);
 
   /// Сервер пока не начинал принимать: строке «на сервере» ещё нечего показывать.
   bool get notStarted => receivedBytes < 0;
