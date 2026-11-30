@@ -105,6 +105,8 @@ class RecordingService : Service() {
     /** Замок ожидания догона: по нему «Стоп» будит поток сразу, а не через 20 секунд. */
     private val syncLock = Object()
     private var syncWake = false
+    /** Какая цифра уже стоит в уведомлении: лишние перерисовки — мигание в шторке. */
+    private var shownOffset = 0L
     // Старые записи обходим по одной за проход и не повторяем те же файлы.
     private var backlogDone = false
     private val backlogTried = HashSet<String>()
@@ -186,9 +188,12 @@ class RecordingService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
+        // Второй строкой — сколько звука уже на сервере: это единственная честная цифра,
+        // когда телефон в кармане, а экран погашен.
+        val onServer = if (RecordingLink.offset > 0L && syncClosed) RecordingLink.offset else syncOffset
         val notification: Notification = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle(getString(R.string.recording_title))
-            .setContentText(getString(R.string.recording_text))
+            .setContentText(if (onServer > 0L) onServerText(onServer) else getString(R.string.recording_text))
             .setSmallIcon(R.drawable.ic_launcher)
             .setOngoing(true)
             .setContentIntent(open)
@@ -491,6 +496,12 @@ class RecordingService : Service() {
         }
     }
 
+    /// «на сервере 12:34» — та же цифра, что показывает экран.
+    private fun onServerText(bytes: Long): String {
+        val seconds = bytes / 32000L
+        return "на сервере " + String.format("%d:%02d", seconds / 60, seconds % 60)
+    }
+
     /** Меняет текст постоянного уведомления, не трогая состояние записи. */
     private fun updateNotice(text: String) {
         try {
@@ -652,6 +663,10 @@ class RecordingService : Service() {
                     }
                 }
                 break
+            }
+            if (syncOffset > 0L && syncOffset != shownOffset) {
+                shownOffset = syncOffset
+                runCatching { updateNotice(onServerText(syncOffset)) }
             }
             synchronized(syncLock) {
                 // Пока шёл проход, «Стоп» мог уже разбудить поток — лишней паузы не будет.
