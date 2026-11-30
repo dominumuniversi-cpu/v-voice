@@ -41,6 +41,9 @@ HEADER_SIZE = 44
 # а пустота. 10 минут — больше любого обычного обрыва связи.
 _MAX_FILL = RATE * WIDTH * 600
 
+# Отметка «приём закрыт» рядом с записью: живёт дольше процесса сервера.
+_FINISHED_SUFFIX = ".finished"
+
 
 def wav_header(data_bytes: int = 0) -> bytes:
     """Заголовок WAV: 16 кГц, моно, 16 бит. data_bytes=0 — «длина ещё не известна»."""
@@ -59,10 +62,24 @@ class StreamState:
     dropped: int = 0           # сколько пришло раньше срока (повтор), не записано второй раз
     gaps: int = 0              # сколько раз звук приходил с дырой
     gap_bytes: int = 0         # сколько байт потеряно в этих дырах
+    finished: bool = False     # приём закрыт: разбор уже читает этот файл, и дописывать в него нельзя
 
     def offset(self) -> int:
         """Ожидаемое смещение следующего куска."""
         return self.received
+
+
+class StreamClosed(Exception):
+    """Приём закрыт: звук этого разговора уже ушёл на разбор.
+
+    Зачем исключение, а не «просто не пишем»: телефон обязан узнать, что досылать некуда,
+    иначе он будет возить те же байты бесконечно. И наоборот — пока приём открыт, сервер
+    не должен молча выбрасывать пришедший звук.
+    """
+
+    def __init__(self, received: int) -> None:
+        super().__init__("приём закрыт")
+        self.received = received
 
 
 class NoSpace(Exception):
@@ -129,6 +146,9 @@ class AudioStreams:
         """
         state = self.start(session_id)
         with self._lock:
+            if state.finished:
+                # Допись в закрытый файл смешала бы два разговора: звук после разбора — уже другая запись.
+                raise StreamClosed(state.received)
             if offset < 0:
                 # Отрицательное смещение не бывает осмысленным: это испорченный запрос.
                 raise ValueError("offset")
@@ -202,6 +222,13 @@ class AudioStreams:
                 # а прочитать его всё равно можно. Обещать «всё хорошо» здесь нельзя.
                 return {"finished": False, "received": state.received,
                         "message": "Звук сохранён, но заголовок не удалось дописать."}
+            # Закрытый приём — не «ещё раз проставь длины», а «разбор уже идёт».
+            state.finished = True
+            try:
+                (self.root / (session_id + _FINISHED_SUFFIX)).touch()
+            except OSError:
+                # Отметку не поставили — на этот запуск хватит памяти; звук от этого не страдает.
+                pass
             return {
                 "finished": True,
                 "received": state.received,
@@ -214,6 +241,17 @@ class AudioStreams:
     def state(self, session_id: str) -> StreamState | None:
         return self._states.get(session_id)
 
+    def is_finished(self, session_id: str) -> bool:
+        """Закрыт ли приём этой сессии.
+
+        Смотрим и в память, и на диск: файл-отметка переживает перезапуск сервера,
+        и после него телефон не начнёт молча заново писать в разобранную запись.
+        """
+        state = self._states.get(session_id)
+        if state is not None and state.finished:
+            return True
+        return (self.root / (session_id + _FINISHED_SUFFIX)).exists()
+
     def forget(self, session_id: str) -> bool:
         """Сессия закрылась. Возвращает True, если на диске была её запись — тогда файл стёрт.
 
@@ -221,6 +259,11 @@ class AudioStreams:
         звуком, который человек попросил убрать.
         """
         self._states.pop(session_id, None)
+        try:
+            (self.root / (session_id + _FINISHED_SUFFIX)).unlink()
+        except OSError:
+            # Отметки не было — удалять нечего: это нормальный случай.
+            pass
         if not session_id.isalnum():
             return False
         path = self.root / (session_id + ".wav")

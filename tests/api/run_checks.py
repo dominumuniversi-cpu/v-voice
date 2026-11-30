@@ -1788,8 +1788,46 @@ except ValueError:
 
 # Повторный старт той же сессии не должен начинать файл заново: телефон мог переподключиться.
 # Настоящий рестарт сервера: новый объект приёма находит уже записанный файл и продолжает его.
+_stale_mark = Path(_td) / "aaaaaaaaaaaaaaaa.finished"
+if _stale_mark.exists():
+    _stale_mark.unlink()
 _again = _h("POST", "/api/v1/sessions/aaaaaaaaaaaaaaaa/audio/start", {}, streams=AudioStreams(_td))
 check("stream_restart_keeps_offset", _again.body.get("offset") == (Path(_td) / "aaaaaaaaaaaaaaaa.wav").stat().st_size - HEADER_SIZE, _again.body)
+
+# Закрытый приём: разбор уже читает файл, и дописывать в него нельзя ни тихо, ни с потерями.
+# Без этого телефон после «Стоп» продолжал бы слать звук в разобранную запись, а сервер
+# молча дописывал бы его в конец — два разговора в одном файле.
+_done_dir = _tp()
+_done = AudioStreams(_done_dir)
+_h("POST", "/api/v1/sessions/dddddddddddddddd/audio/start", {}, streams=_done)
+_first = _h("POST", "/api/v1/sessions/dddddddddddddddd/audio/append",
+            {"pcm_base64": _b64.b64encode(_pcm_wav(1.0)).decode(), "offset": 0}, streams=_done)
+check("stream_first_chunk_ok", _first.status == 200 and _first.body.get("received", 0) > 0, _first.body)
+_size_at_finish = (Path(_done_dir) / "dddddddddddddddd.wav").stat().st_size
+_fin = _h("POST", "/api/v1/sessions/dddddddddddddddd/audio/finish", {}, streams=_done)
+check("stream_finish_ok", _fin.status == 200 and _fin.body.get("finished") is True, _fin)
+_late = _h("POST", "/api/v1/sessions/dddddddddddddddd/audio/append",
+           {"pcm_base64": _b64.b64encode(_pcm_wav(1.0)).decode(), "offset": _body_bytes}, streams=_done)
+check("stream_closed_append_refused", _late.status == 409, _late.status)
+check("stream_closed_error_code", _late.body.get("error") == "already_finished", _late.body)
+_after_finish = (Path(_done_dir) / "dddddddddddddddd.wav").stat().st_size
+check("stream_closed_file_not_grown", _after_finish == _size_at_finish, (_size_at_finish, _after_finish))
+_reopen = _h("POST", "/api/v1/sessions/dddddddddddddddd/audio/start", {}, streams=_done)
+check("stream_closed_start_refused", _reopen.status == 409, _reopen.status)
+# Перезапуск сервера: закрытость должна помниться, иначе телефон начнёт писать заново.
+_restart = AudioStreams(_done_dir)
+check("stream_closed_survives_restart", _restart.is_finished("dddddddddddddddd") is True)
+_restart_start = _h("POST", "/api/v1/sessions/dddddddddddddddd/audio/start", {}, streams=_restart)
+check("stream_closed_survives_start", _restart_start.status == 409, _restart_start.status)
+# Удалили сессию — вместе с записью уходит и отметка: новый разговор с тем же id не должен
+# навсегда остаться «разобранным».
+_restart.forget("dddddddddddddddd")
+_after_forget = _h("POST", "/api/v1/sessions/dddddddddddddddd/audio/start", {}, streams=_restart)
+check("stream_forget_clears_closed", _after_forget.status == 200, _after_forget.status)
+# Незакрытый приём по-прежнему принимает звук: закрытие не должно стать слишком строгим.
+_open_again = _h("POST", "/api/v1/sessions/dddddddddddddddd/audio/append",
+                 {"pcm_base64": _b64.b64encode(_pcm_wav(1.0)).decode(), "offset": 0}, streams=_restart)
+check("stream_open_accepts_after_forget", _open_again.status == 200, _open_again.status)
 
 # Собранная кусками запись должна находиться разбором даже без AudioStore.
 from vvoice.job import _streamed  # noqa: E402

@@ -345,7 +345,8 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
           break;
         }
         // Не дошло — оставляем указатель на месте и попробуем в следующий раз. Запись в файле
-        // цела, поэтому повторить можно сколько угодно раз.
+        // цела, поэтому повторить можно сколько угодно раз. Но повторять внутри одного тика
+        // нельзя: одинаковый отказ (например, «кусок не годится») крутил бы один и тот же кусок.
         if (mounted && api.lastAudioProblem.isNotEmpty) {
           setState(() => widget.controller.liveWarning = api.lastAudioProblem);
         }
@@ -383,6 +384,7 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
   /// Сколько байт звука отправлять за раз. 128 КБ — это четыре секунды: при обрыве теряется
   /// максимум столько, а обрывов при мобильной сети много.
   static const int _audioChunkBytes = 128 * 1024;
+
 
   /// Сколько байт записи сервер уже принял. null — приём ещё не начинался.
   int? _audioOffset;
@@ -491,6 +493,7 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
     // Телефон может убить запись в фоне — предупреждаем ДО, а не объясняем после потери встречи.
     if (!await _warnIfBatteryRestricted()) return;
     if (!mounted) return;
+    _forgetAudioStream();
     await widget.controller.start();
   }
 
@@ -536,7 +539,10 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
                 );
                 if (anyway != true) return;
               }
-              if (mounted) await widget.controller.start();
+              if (mounted) {
+                _forgetAudioStream();
+                await widget.controller.start();
+              }
             },
             child: const Text('Разрешить'),
           ),

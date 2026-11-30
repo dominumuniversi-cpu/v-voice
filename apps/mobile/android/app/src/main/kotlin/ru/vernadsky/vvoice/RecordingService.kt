@@ -99,7 +99,10 @@ class RecordingService : Service() {
     private var syncSession: String? = null
     private var syncOffset: Long = 0
     private var syncClosed = false
-    // Старые записи обходим один раз за сеанс записи и не повторяем те же файлы.
+    /** Замок ожидания догона: по нему «Стоп» будит поток сразу, а не через 20 секунд. */
+    private val syncLock = Object()
+    private var syncWake = false
+    // Старые записи обходим по одной за проход и не повторяем те же файлы.
     private var backlogDone = false
     private val backlogTried = HashSet<String>()
     private var focusRequest: Any? = null
@@ -413,6 +416,7 @@ class RecordingService : Service() {
         // Сначала «запись окончена» для догона: его последний проход закроет приём.
         running = false
         isRunning = false
+        synchronized(syncLock) { syncWake = true; (syncLock as Object).notifyAll() }
         worker?.join(1_000)
         recorder?.let {
             try { it.stop() } catch (e: IllegalStateException) { Log.w(TAG, "stop: " + e.message) }
@@ -431,16 +435,11 @@ class RecordingService : Service() {
         RecordingChannel.emitSaved(file.absolutePath, durationMs)
         // Запись окончена, а куски могли ещё не уехать (экран был заблокирован). Даём догону
         // последний проход — не больше десяти секунд: человек ждёт разбор, а не диск.
-        if (syncThread != null) {
-            var waited = 0
-            while (syncThread?.isAlive == true && waited < 10_000) {
-                try { Thread.sleep(200) } catch (e: InterruptedException) { break }
-                waited += 200
-            }
-            try { syncThread?.join(2_000) } catch (e: InterruptedException) { }
-            // Файл дописан: догон больше не ждёт «а вдруг вырастет» — он может закрыть приём.
-            RecordingLink.recordingClosed = true
-        }
+        // Файл дописан: догон больше не ждёт «а вдруг вырастет» и закроет приём сам.
+        // Ждать его здесь нельзя: stopRecording идёт на главном потоке службы, и ожидание
+        // заблокировало бы «Стоп» в уведомлении до таймаута сети — система убила бы службу.
+        RecordingLink.recordingClosed = true
+        synchronized(syncLock) { syncWake = true; (syncLock as Object).notifyAll() }
     }
 
     /**
@@ -515,13 +514,10 @@ class RecordingService : Service() {
     /// последнюю, и ранние разговоры лежали на телефоне вечно. Свежие сначала — их реже
     /// успевают повторить, а старые никуда не денутся.
     private fun syncBacklog() {
-        val dir = RecordingPaths.sessionDir(this)
-        val files = dir.listFiles() ?: return
-        val fresh = files.filter { it.isFile && it.name.endsWith(".wav") && it.length() > 44 }
-            .sortedByDescending { it.lastModified() }
-        for (file in fresh) {
+        // Недосланных больше нет — обход закончен и второй раз по каталогу не ходим.
+        if (backlogFiles().all { backlogTried.contains(it.absolutePath) }) { backlogDone = true; return }
+        for (file in backlogFiles()) {
             val path = file.absolutePath
-            if (path == RecordingLink.currentPath) continue
             if (backlogTried.contains(path)) continue
             try {
                 if (syncBacklogFile(path)) backlogTried.add(path)
@@ -529,8 +525,19 @@ class RecordingService : Service() {
                 // Сеть пропала — файл останется на телефоне и поедет в следующий раз.
                 Log.i(TAG, "догон старой записи: " + e.message)
             }
-            if (!running) break
+            // Один файл за проход: при недоступной сети обход не должен занимать всё время,
+            // которое нужно текущей записи. Остальное уедет в следующих проходах.
+            return
         }
+    }
+
+    /// Файлы прошлых записей: свежие сверху, текущая запись исключена.
+    private fun backlogFiles(): List<File> {
+        val dir = RecordingPaths.sessionDir(this)
+        val files = dir.listFiles() ?: return emptyList()
+        val current = currentFile?.absolutePath
+        return files.filter { it.isFile && it.name.endsWith(".wav") && it.length() > 44 && it.absolutePath != current }
+            .sortedByDescending { it.lastModified() }
     }
 
     /// Досылает один старый файл целиком и закрывает приём: это законченная запись.
@@ -542,6 +549,8 @@ class RecordingService : Service() {
         val session = openSession(api) ?: return false
         val started = postJson(api + "/api/v1/sessions/" + session + "/audio/start", "{}")
         if (started.code == 409) return true
+        // 4xx — с этим файлом уже ничего не сделать: повторять его каждый проход незачем.
+        if (started.code in 400..499) return true
         if (started.code != 200) return false
         var offset = JSONObject(started.body).optLong("offset", 0L)
         while (running && offset < size) {
@@ -553,6 +562,7 @@ class RecordingService : Service() {
                 .toString()
             val sent = postJson(api + "/api/v1/sessions/" + session + "/audio/append", body)
             if (sent.code == 409) return true
+            if (sent.code in 400..499) return true
             if (sent.code != 200) return false
             offset = JSONObject(sent.body).optLong("received", offset + chunk.size)
             size = source.length()
@@ -577,9 +587,12 @@ class RecordingService : Service() {
     }
 
     /// Крутится, пока идёт запись: досылает всё, чего на сервере ещё нет.
+    ///
+    /// Пауза — не «спать», а «ждать»: «Стоп» будит поток сразу, и последний проход успевает
+    /// закрыть приём до того, как служба уйдёт. Двадцать секунд ожидания здесь были бы
+    /// двадцатью секундами, в которые звук последней минуты никого не ждёт.
     private fun syncLoop() {
-        while (syncWanted && running) {
-            // Сессия уже закрыта (разбор запущен) — догон больше ничего не может сделать.
+        while (syncWanted) {
             if (RecordingLink.accepted(syncSession)) { syncClosed = true; break }
             val file = currentFile
             val path = file?.absolutePath ?: ""
@@ -591,16 +604,18 @@ class RecordingService : Service() {
                     Log.i(TAG, "догон звука: " + e.message)
                 }
             }
-            // Старые незакрытые записи — тоже на сервер: человек их больше не увидит.
+            // Старые незакрытые записи — тоже на сервер: прежний экран догонял только последнюю.
             if (!backlogDone) {
-                backlogDone = true
                 RecordingLink.currentPath = currentFile?.absolutePath ?: ""
                 try { syncBacklog() } catch (e: Exception) { Log.i(TAG, "догон старых записей: " + e.message) }
             }
-            // Состояние догона — в журнал: экран в фоне не видит, шёл ли он вообще.
-            if (syncOffset > 0L && syncClosed) Log.i(TAG, "догон звука: всё на сервере")
-            // Пауза после первого прохода: сразу после «Старт» звук уже должен уезжать.
-            Thread.sleep(SYNC_EVERY_MS)
+            if (!running) break
+            synchronized(syncLock) {
+                // Пока шёл проход, «Стоп» мог уже разбудить поток — лишней паузы не будет.
+                if (syncWake) { syncWake = false } else {
+                    try { (syncLock as Object).wait(SYNC_EVERY_MS) } catch (e: InterruptedException) { }
+                }
+            }
         }
         syncThread = null
     }
@@ -729,6 +744,8 @@ class RecordingService : Service() {
         private const val SYNC_EVERY_MS = 20_000L
         /** Размер куска для отправки: 4 секунды звука. При обрыве теряется не больше. */
         private const val SYNC_CHUNK_BYTES = 128 * 1024
+        /** Сколько старых записей досылаем за один проход. */
+        private const val BACKLOG_PER_PASS = 1
     }
 
     /**

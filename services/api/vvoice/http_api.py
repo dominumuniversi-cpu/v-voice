@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .evidence import validate_item
-from .audio_stream import NoSpace
+from .audio_stream import NoSpace, StreamClosed
 from .providers.wav_tools import WavRejected, read_wav
 from .models_check import check_models, list_models
 from .sessions import create_session, is_session_id
@@ -242,6 +242,10 @@ def _audio_stream(template: str, session_id: str, payload: dict[str, Any], strea
         return _bad_request("Неверный идентификатор сессии")
 
     if template.endswith("/audio/start"):
+        if streams.is_finished(session_id):
+            # Открывать вторую запись поверх разобранной нельзя: это смешало бы два разговора.
+            return Response(409, {"error": "already_finished", "session_id": session_id,
+                                  "message": "Эта запись уже разобрана: новый приём по ней не открывается."})
         state = streams.start(session_id)
         return Response(200, {"session_id": session_id, "offset": state.received,
                               "ready": True, "free_bytes": streams.free_bytes(),
@@ -295,6 +299,10 @@ def _audio_stream(template: str, session_id: str, payload: dict[str, Any], strea
                               "free_bytes": free, "offset": streams.start(session_id).received})
     try:
         answer = streams.append(session_id, body, offset)
+    except StreamClosed as exc:
+        return Response(409, {"error": "already_finished", "session_id": session_id,
+                              "offset": exc.received,
+                              "message": "Эта запись уже разобрана: дописывать в неё нельзя."})
     except NoSpace as exc:
         return Response(507, {"error": "insufficient_storage", "kind": "disk",
                               "message": "На сервере кончилось место: звук не записан. "
