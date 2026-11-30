@@ -310,14 +310,25 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
     // Служба записи дослала весь файл сама — второй раз те же байты на сервер не отправляем:
     // сессию она уже закрыла, и повтор открыл бы новую с той же записью.
     if (widget.controller.acceptedByServer.isNotEmpty && _audioOffset == null) return true;
+    // Запись сменилась (новый файл) — старый указатель про другую запись ничего не значит.
+    if (_audioPath != path) _forgetAudioStream();
+    _audioPath = path;
     final sessionId = _liveSessionId ??= await api.openSession();
     if (sessionId == null) return false;
     var offset = _audioOffset ??= await api.startRecordingAudio(sessionId);
     if (offset == null) {
+      if (api.alreadyFinished) {
+        // Сессию уже закрыли, а новая запись ждёт своей: открываем свежую, иначе звук
+        // второй записи уехал бы в чужой разбор или не уехал вовсе.
+        _forgetAudioStream();
+        _audioPath = path;
+        return false;
+      }
       _audioOffset = null;
       return false;
     }
     var size = await fileSizeOf(path);
+    var closedByService = false;
     // Заголовок WAV не звук: сервер принимает его, но длину записи считает по данным.
     while (offset < size) {
       final (chunk, next) = await readChunkFrom(path, offset, _audioChunkBytes);
@@ -327,6 +338,12 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
       final sentFrom = next - chunk.length;
       final received = await api.appendRecordingAudio(sessionId, chunk, sentFrom);
       if (received == null) {
+        if (api.alreadyFinished) {
+          // Сессию уже закрыли — скорее всего сама служба, дослав остаток в фоне.
+          // Не говорим «всё дошло», пока не спросим службу: иначе файл стёрли бы с телефона.
+          closedByService = true;
+          break;
+        }
         // Не дошло — оставляем указатель на месте и попробуем в следующий раз. Запись в файле
         // цела, поэтому повторить можно сколько угодно раз.
         if (mounted && api.lastAudioProblem.isNotEmpty) {
@@ -344,6 +361,15 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
       if (mounted) setState(() => widget.controller.serverReceivedBytes = received);
       size = await fileSizeOf(path);
     }
+    if (closedByService) {
+      final accepted = await widget.controller.refreshAccepted();
+      if (accepted.isNotEmpty) return true;
+      // Приём закрыли, а служба о доставке ничего не знает: считаем недосланным,
+      // файл остаётся на телефоне, и человек его не потеряет.
+      _forgetAudioStream();
+      _audioPath = path;
+      return false;
+    }
     // Фразы, распознанные самим телефоном, тоже уходят на сервер: без них тихие минуты
     // пропадут из итоговой расшифровки. Отправляем после звука — они про этот же звук.
     if (widget.controller.phoneSegments.isNotEmpty) {
@@ -360,6 +386,16 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
 
   /// Сколько байт записи сервер уже принял. null — приём ещё не начинался.
   int? _audioOffset;
+
+  /// К какому файлу относится счётчик [_audioOffset]. Новая запись — новый приём с нуля.
+  String _audioPath = '';
+
+  /// Забывает приём: следующая запись начнёт его заново, а не продолжит чужой.
+  void _forgetAudioStream() {
+    _audioOffset = null;
+    _liveSessionId = null;
+    _audioPath = '';
+  }
 
   /// Идущий догон звука. Второй проход не запускается — ждущий получает этот же результат.
   Future<bool>? _syncFuture;
@@ -529,7 +565,8 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
     // Пока экран открыт, просьбу «дослать звук» сразу передаём службе записи: она живёт
     // и в фоне, и её догон не зависит от того, доставляются ли события экрану.
     // Службе записи нужны адрес сервера и ключ: она досылает звук сама, без экрана.
-    widget.controller.putSyncConfig(scope.serverUrl, scope.config.deviceToken);
+    final initial = ServerScope.maybeOf(context);
+    if (initial != null) widget.controller.putSyncConfig(initial.serverUrl, initial.deviceToken);
     widget.controller.syncListener = () => widget.controller.requestNativeSync();
     _catchUpTimer = Timer.periodic(const Duration(seconds: 20), (_) {
       final scope = ServerScope.maybeOf(context);
@@ -547,6 +584,15 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
       final scope = ServerScope.maybeOf(context);
       if (scope != null) _pumpRecordingAudio(scope.config.api);
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Адрес сервера мог смениться на экране настроек, а служба досылает звук сама:
+    // без свежего адреса и ключа её догон стучался бы в старый сервер.
+    final scope = ServerScope.maybeOf(context);
+    if (scope != null) widget.controller.putSyncConfig(scope.serverUrl, scope.deviceToken);
   }
 
   @override

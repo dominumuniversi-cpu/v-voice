@@ -43,6 +43,43 @@ import java.io.FileOutputStream
 // совещание или лекция могут идти часами, и человек не должен упираться в наш потолок.
 private const val MAX_RECORDING_MS = 12L * 60 * 60 * 1000
 
+/// Что служба записи успела рассказать другим частям приложения.
+///
+/// Отдельный объект, а не поле в классе: RecordingChannel — не служба, и держать там
+/// состояние записи было бы вторым хозяином одних и тех же данных.
+object RecordingLink {
+    /// Путь к файлу записи, чей звук досылается. Пусто — записи нет.
+    @Volatile
+    var currentPath: String = ""
+        internal set
+
+    /// Запись остановлена: файл дописан, догону можно отдать его целиком и закрыть приём.
+    @Volatile
+    var recordingClosed: Boolean = false
+        internal set
+
+    /// Сессия на сервере, к которой привязан звук. Пусто — ещё открывается.
+    @Volatile
+    var session: String = ""
+        internal set
+
+    /// Сколько байт записи сервер уже принял.
+    @Volatile
+    var offset: Long = 0
+        internal set
+
+    /// Сессия, звук которой уже целиком на сервере. Экран после этого не заводит вторую.
+    @Volatile
+    var acceptedSession: String = ""
+        private set
+
+    fun rememberAccepted(session: String) { acceptedSession = session }
+
+    /// Правда ли, что звук этой сессии уже целиком на сервере.
+    fun accepted(session: String?): Boolean =
+        !session.isNullOrEmpty() && acceptedSession == session
+}
+
 class RecordingService : Service() {
 
     private var recorder: AudioRecord? = null
@@ -62,6 +99,9 @@ class RecordingService : Service() {
     private var syncSession: String? = null
     private var syncOffset: Long = 0
     private var syncClosed = false
+    // Старые записи обходим один раз за сеанс записи и не повторяем те же файлы.
+    private var backlogDone = false
+    private val backlogTried = HashSet<String>()
     private var focusRequest: Any? = null
     private var voiceLost = false
     private var worker: Thread? = null
@@ -84,13 +124,8 @@ class RecordingService : Service() {
             // даже когда запись уже идёт.
             ACTION_PAUSE -> { paused = true; stopPhoneRecognition(); RecordingChannel.emitState("paused"); startForegroundWithNotification(); return START_STICKY }
             ACTION_RESUME -> { paused = false; denied = 0; startPhoneRecognition(); RecordingChannel.emitState("recording"); startForegroundWithNotification(); return START_STICKY }
-            // Экран просит дослать звук: сюда он попадает по возвращении в приложение.
-            ACTION_SYNC -> { startSync(); return START_STICKY }
-            // Всё, что было на телефоне, уже на сервере: сессия закрыта, те же байты не возим.
-            ACTION_ACCEPTED -> {
-                intent.getStringExtra(EXTRA_SESSION)?.let { syncSession = it; syncClosed = true }
-                return START_STICKY
-            }
+            // Экран просит дослать звук: догон уже идёт вместе с записью, будить его незачем.
+            ACTION_SYNC -> return START_STICKY
         }
         startForegroundWithNotification()
         startRecording()
@@ -156,7 +191,10 @@ class RecordingService : Service() {
             .build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            startForeground(
+                NOTIF_ID, notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+            )
         } else {
             startForeground(NOTIF_ID, notification)
         }
@@ -187,6 +225,13 @@ class RecordingService : Service() {
         emitFreeSpace()
 
         running = true
+        isRunning = true
+        RecordingLink.recordingClosed = false
+        RecordingLink.session = ""
+        RecordingLink.offset = 0
+        syncSession = null
+        syncOffset = 0
+        syncClosed = false
         startedAtMs = System.currentTimeMillis()
         record.startRecording()
         recorder = record
@@ -365,7 +410,9 @@ class RecordingService : Service() {
     private fun stopRecording() {
         stopPhoneRecognition()
         releaseWakeLock()
+        // Сначала «запись окончена» для догона: его последний проход закроет приём.
         running = false
+        isRunning = false
         worker?.join(1_000)
         recorder?.let {
             try { it.stop() } catch (e: IllegalStateException) { Log.w(TAG, "stop: " + e.message) }
@@ -382,6 +429,18 @@ class RecordingService : Service() {
         // Путь нужен наверху: без него экран разбора не знает, какую запись отправлять на сервер.
         val durationMs = if (file.exists()) (file.length() / 32L) else 0L
         RecordingChannel.emitSaved(file.absolutePath, durationMs)
+        // Запись окончена, а куски могли ещё не уехать (экран был заблокирован). Даём догону
+        // последний проход — не больше десяти секунд: человек ждёт разбор, а не диск.
+        if (syncThread != null) {
+            var waited = 0
+            while (syncThread?.isAlive == true && waited < 10_000) {
+                try { Thread.sleep(200) } catch (e: InterruptedException) { break }
+                waited += 200
+            }
+            try { syncThread?.join(2_000) } catch (e: InterruptedException) { }
+            // Файл дописан: догон больше не ждёт «а вдруг вырастет» — он может закрыть приём.
+            RecordingLink.recordingClosed = true
+        }
     }
 
     /**
@@ -452,6 +511,59 @@ class RecordingService : Service() {
         super.onDestroy()
     }
 
+    /// Досылает ЗАПИСИ, ОСТАВШИЕСЯ С ПРОШЛЫХ ЗАПУСКОВ: прежний экран умел догонять только
+    /// последнюю, и ранние разговоры лежали на телефоне вечно. Свежие сначала — их реже
+    /// успевают повторить, а старые никуда не денутся.
+    private fun syncBacklog() {
+        val dir = RecordingPaths.sessionDir(this)
+        val files = dir.listFiles() ?: return
+        val fresh = files.filter { it.isFile && it.name.endsWith(".wav") && it.length() > 44 }
+            .sortedByDescending { it.lastModified() }
+        for (file in fresh) {
+            val path = file.absolutePath
+            if (path == RecordingLink.currentPath) continue
+            if (backlogTried.contains(path)) continue
+            try {
+                if (syncBacklogFile(path)) backlogTried.add(path)
+            } catch (e: Exception) {
+                // Сеть пропала — файл останется на телефоне и поедет в следующий раз.
+                Log.i(TAG, "догон старой записи: " + e.message)
+            }
+            if (!running) break
+        }
+    }
+
+    /// Досылает один старый файл целиком и закрывает приём: это законченная запись.
+    private fun syncBacklogFile(path: String): Boolean {
+        val api = apiBase() ?: return false
+        val source = File(path)
+        var size = source.length()
+        if (size <= 0L) return true
+        val session = openSession(api) ?: return false
+        val started = postJson(api + "/api/v1/sessions/" + session + "/audio/start", "{}")
+        if (started.code == 409) return true
+        if (started.code != 200) return false
+        var offset = JSONObject(started.body).optLong("offset", 0L)
+        while (running && offset < size) {
+            val chunk = readRange(source, offset, SYNC_CHUNK_BYTES)
+            if (chunk.isEmpty()) break
+            val body = JSONObject()
+                .put("pcm_base64", android.util.Base64.encodeToString(chunk, android.util.Base64.NO_WRAP))
+                .put("offset", offset)
+                .toString()
+            val sent = postJson(api + "/api/v1/sessions/" + session + "/audio/append", body)
+            if (sent.code == 409) return true
+            if (sent.code != 200) return false
+            offset = JSONObject(sent.body).optLong("received", offset + chunk.size)
+            size = source.length()
+        }
+        if (offset < size) return false
+        postJson(api + "/api/v1/sessions/" + session + "/audio/finish", "{}")
+        RecordingChannel.emitServerAccepted(session)
+        Log.i(TAG, "старая запись дослана: " + path)
+        return true
+    }
+
     /// Поднимает догон звука, если он уже не идёт.
     ///
     /// Почему в службе, а не на экране: события экрану в фоне не доставляются, а служба
@@ -459,6 +571,7 @@ class RecordingService : Service() {
     /// — и 22-минутный разговор уехал на сервер только в первых 1:47.
     private fun startSync() {
         syncWanted = true
+        RecordingLink.currentPath = currentFile?.absolutePath ?: ""
         if (syncThread?.isAlive == true) return
         syncThread = Thread { syncLoop() }.also { it.start() }
     }
@@ -466,6 +579,8 @@ class RecordingService : Service() {
     /// Крутится, пока идёт запись: досылает всё, чего на сервере ещё нет.
     private fun syncLoop() {
         while (syncWanted && running) {
+            // Сессия уже закрыта (разбор запущен) — догон больше ничего не может сделать.
+            if (RecordingLink.accepted(syncSession)) { syncClosed = true; break }
             val file = currentFile
             val path = file?.absolutePath ?: ""
             if (path.isNotEmpty() && !syncClosed) {
@@ -476,8 +591,15 @@ class RecordingService : Service() {
                     Log.i(TAG, "догон звука: " + e.message)
                 }
             }
+            // Старые незакрытые записи — тоже на сервер: человек их больше не увидит.
+            if (!backlogDone) {
+                backlogDone = true
+                RecordingLink.currentPath = currentFile?.absolutePath ?: ""
+                try { syncBacklog() } catch (e: Exception) { Log.i(TAG, "догон старых записей: " + e.message) }
+            }
             // Состояние догона — в журнал: экран в фоне не видит, шёл ли он вообще.
             if (syncOffset > 0L && syncClosed) Log.i(TAG, "догон звука: всё на сервере")
+            // Пауза после первого прохода: сразу после «Старт» звук уже должен уезжать.
             Thread.sleep(SYNC_EVERY_MS)
         }
         syncThread = null
@@ -485,8 +607,12 @@ class RecordingService : Service() {
 
     /// Один проход: открыть приём и выслать всё, чего сервер ещё не имеет.
     private fun syncPass(path: String) {
+        RecordingLink.currentPath = path
+        RecordingLink.session = syncSession ?: ""
+        RecordingLink.offset = syncOffset
         val api = apiBase() ?: return
         val session = syncSession ?: openSession(api)?.also { syncSession = it } ?: return
+        if (RecordingLink.accepted(session)) { syncClosed = true; return }
         if (syncOffset <= 0L) {
             val started = postJson(api + "/api/v1/sessions/" + session + "/audio/start", "{}")
             if (started.code == 409) {
@@ -519,8 +645,9 @@ class RecordingService : Service() {
             syncOffset = JSONObject(sent.body).optLong("received", start + chunk.size)
             size = source.length()
         }
-        if (syncOffset >= size) {
-            // Дочитали файл до конца — приём закрываем: сервер проставит длину записи.
+        // Закрываем приём только по «Стоп»: до этого файл ещё растёт, и закрытая сессия
+        // потеряла бы весь звук после первого же прохода догона.
+        if (!running && syncOffset >= size && size > 0L) {
             postJson(api + "/api/v1/sessions/" + session + "/audio/finish", "{}")
             syncClosed = true
             notifyAccepted(session)
@@ -571,11 +698,16 @@ class RecordingService : Service() {
     private fun deviceKey(): String = RecordingChannel.deviceKey(this)
 
     private fun notifyAccepted(session: String) {
-        Shared.rememberAccepted(session)
+        RecordingLink.rememberAccepted(session)
         RecordingChannel.emitServerAccepted(session)
     }
 
     companion object {
+        /** Идёт ли запись прямо сейчас. Догон нужен только вместе с ней. */
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+
         private const val TAG = "RecordingService"
         private const val CHANNEL_ID = "voice_record"
         private const val NOTIF_ID = 42
@@ -593,8 +725,6 @@ class RecordingService : Service() {
         const val ACTION_PAUSE = "ru.vernadsky.vvoice.PAUSE"
         const val ACTION_RESUME = "ru.vernadsky.vvoice.RESUME"
         const val ACTION_SYNC = "ru.vernadsky.vvoice.SYNC"
-        const val ACTION_ACCEPTED = "ru.vernadsky.vvoice.ACCEPTED"
-        const val EXTRA_SESSION = "session"
         /** Как часто догоняем по ходу записи. Раз в 20 с звук копится максимум ~640 КБ. */
         private const val SYNC_EVERY_MS = 20_000L
         /** Размер куска для отправки: 4 секунды звука. При обрыве теряется не больше. */

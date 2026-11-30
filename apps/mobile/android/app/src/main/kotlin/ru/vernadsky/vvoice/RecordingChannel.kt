@@ -42,7 +42,7 @@ class RecordingChannel(private val context: Context, messenger: BinaryMessenger)
                 // WAV обновляется на лету), но приложение о нём не знает — и разговор пропадает.
                 "listRecordings" -> result.success(listRecordings())
                 // Сессия, куда служба записи уже дослала звук целиком (пусто — ещё нет).
-                "acceptedSession" -> result.success(RecordingService.Shared.lastAcceptedSession)
+                "acceptedSession" -> result.success(RecordingLink.acceptedSession)
                 // Догон звука: экран просит службу дослать накопленное (она живёт и в фоне).
                 "requestSync" -> { sendAction(RecordingService.ACTION_SYNC); result.success("ok") }
                 // Адрес сервера и ключ — службе: она досылает звук сама, даже когда экрана нет.
@@ -67,6 +67,9 @@ class RecordingChannel(private val context: Context, messenger: BinaryMessenger)
      * На Android 12+ startForegroundService из фона даёт исключение — не ловим им паузу.
      */
     private fun sendAction(action: String) {
+        // Если служба не работает, startForegroundService обяжет показать уведомление в 5 секунд,
+        // иначе систему ответит ANR-вылетом. Досылать некуда — молча выходим.
+        if (action == RecordingService.ACTION_SYNC && !RecordingService.isRunning) return
         val intent = Intent(context, RecordingService::class.java).setAction(action)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent)
