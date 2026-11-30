@@ -11,6 +11,7 @@ import 'src/prefs_key_value_store.dart' as prefs;
 import 'src/method_channel_bridge.dart';
 import 'src/prefs_server_store.dart';
 import 'src/recording_controller.dart';
+import 'src/server_progress.dart';
 import 'src/level_meter.dart';
 import 'src/recovered_screen.dart';
 import 'src/server_scope.dart';
@@ -124,11 +125,12 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
   }
 
   /// Секунды как «1:36»: человек сверяет эту строку со временем разговора, а не с числом байт.
-  String _mmss(int seconds) {
-    final m = seconds ~/ 60;
-    final s = seconds % 60;
-    return m.toString() + ':' + (s < 10 ? '0' + s.toString() : s.toString());
-  }
+  /// Цифры приёма для экрана: сколько на сервере и сколько всего записано.
+  ///
+  /// Итого — не таймер, а факт: размер файла записи на телефоне. Таймер врёт при
+  /// паузах и обрывах, а файл — нет.
+  ServerProgress _serverProgress(RecordingController c) =>
+      ServerProgress(receivedBytes: c.serverReceivedBytes, totalBytes: c.localBytes);
 
   /// Открывает разбор: сначала убеждается, что запись отправлена, иначе разбирать нечего.
   Future<void> _openDigest(ApiClient api) async {
@@ -282,6 +284,42 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
           content: Text('Разбор получен, но запись с телефона удалить не удалось — она останется в памяти приложения.'),
         ));
       }
+    }
+  }
+
+  /// Сколько звука уже записано на телефоне — берётся из файла, а не из таймера.
+  Future<void> _refreshLocalBytes() async {
+    if (_audioPath.isEmpty) return;
+    try {
+      final size = await fileSizeOf(_audioPath);
+      if (!mounted) return;
+      // Заголовок WAV (44 байта) звуком не считается: без этой поправки лента начиналась
+      // бы с «на телефоне 0:00», когда разговора ещё нет.
+      final audio = size > 44 ? size - 44 : 0;
+      if (audio != widget.controller.localBytes) {
+        setState(() => widget.controller.localBytes = audio);
+      }
+    } catch (e) {
+      // Файл мог исчезнуть между тиками (удалён, разобран) — не беда, следующий тик поправит.
+    }
+  }
+
+  /// Сколько звука сервер уже принял: спрашиваем службу, если она везёт сама.
+  ///
+  /// Нужна именно служба: экран досылает только когда сам ведёт приём, а в фоне звук едет
+  /// без него. Без этого вопроса главная цифра экрана врала бы — показывала бы меньше, чем есть.
+  Future<void> _refreshAccepted() async {
+    try {
+      final session = await widget.controller.refreshAccepted();
+      if (!mounted || session.isEmpty) return;
+      // Служба закрыла приём: сколько звука принято — это размер потока минус заголовок.
+      final bytes = await widget.controller.acceptedBytes();
+      if (!mounted || bytes < 0) return;
+      if (bytes != widget.controller.serverReceivedBytes) {
+        setState(() => widget.controller.serverReceivedBytes = bytes);
+      }
+    } catch (e) {
+      // Службы может не быть — тогда цифру ведёт собственный догон экрана.
     }
   }
 
@@ -579,11 +617,19 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
     widget.controller.syncListener = () => widget.controller.requestNativeSync();
     _catchUpTimer = Timer.periodic(const Duration(seconds: 20), (_) {
       final scope = ServerScope.maybeOf(context);
-      if (scope != null) _pumpRecordingAudio(scope.config.api);
+      if (scope != null) {
+        _pumpRecordingAudio(scope.config.api);
+        // Служба могла уже унести звук сама — тогда догон экрана ничего не отправит,
+        // но обязан узнать принятый объём, иначе цифра «на сервере» стоит на месте.
+        _refreshAccepted();
+      }
     });
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
       setState(() => session.tick(recording: widget.controller.state == RecordingState.recording));
+      // Факт с диска: сколько звука записано. Таймер для этого не годится — он идёт и на
+      // паузе; файл показывает ровно то, что человек уже записал.
+      _refreshLocalBytes();
     });
     widget.controller.changes.listen((_) {
       if (mounted) setState(() {});
@@ -766,19 +812,33 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
                   child: Text(c.liveWarning,
                       style: const TextStyle(fontSize: 13, color: VVTheme.warnSoft)),
                 ),
-              // Пока идёт запись: сколько уже на телефоне и сколько доехало до сервера.
-              // Без этой строки обрыв связи выглядит как «всё хорошо»: файл-то пишется.
+              // Пока идёт запись: главная цифра — «на сервере N из M», а не только N.
+              // Без «из M» отставание выглядело как сбой, а не как очередь на отправку.
               if (recording && c.state == RecordingState.recording)
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
                   child: Text(
-                    c.elapsedText() +
-                        ' записано · ' +
-                        (c.serverReceivedBytes < 0
-                            ? 'сервер ещё не начал принимать'
-                            : 'на сервере ' + _mmss(c.serverReceivedBytes ~/ 32000)) +
+                    _serverProgress(c).mainText() +
                         (c.phoneText.isEmpty ? '' : ' · телефон слышит: "' + c.phoneText + '"'),
                     style: const TextStyle(fontSize: 13, color: VVTheme.inkMuted),
+                  ),
+                ),
+              // Таймер идёт отдельно от цифры сервера — это время записи, а не время приёма.
+              if (recording && c.state == RecordingState.recording)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    c.elapsedText() +
+                        ' записано' +
+                        (_serverProgress(c).lagText() == null
+                            ? ''
+                            : ' · ' + _serverProgress(c).lagText()!),
+                    style: TextStyle(
+                      fontSize: 13,
+                      // Разрыв больше минуты — подпись заметная, но без красного крика:
+                      // запись при этом пишется, звук никуда не делся.
+                      color: _serverProgress(c).bigLag ? VVTheme.warnSoft : VVTheme.inkMuted,
+                    ),
                   ),
                 ),
               // Место на телефоне: предупреждаем заранее, за час до конца, а не за минуту.

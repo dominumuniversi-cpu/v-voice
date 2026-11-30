@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'audio_file.dart';
+
 /// Состояния записи. Единый словарь с Android/iOS: idle | recording | paused | stopped.
 enum RecordingState { idle, recording, paused, stopped, unavailable }
 
@@ -128,6 +130,21 @@ class RecordingController {
   void forgetAccepted() => acceptedByServer = '';
 
   /// Спросить у службы, дослала ли она разговор целиком, и запомнить ответ.
+  /// Сколько звука сервер уже принял по записям, которые дослала служба, байт.
+  ///
+  /// Считается только для закрытого приёма: пока звук идёт, честного объёма у службы нет.
+  /// -1 — «нельзя узнать», и тогда экран оставляет свою цифру как есть.
+  Future<int> acceptedBytes() async {
+    if (acceptedByServer.isEmpty) return -1;
+    final path = await _lastAcceptedPath();
+    if (path.isEmpty) return -1;
+    final size = await fileSizeOf(path);
+    return size > 44 ? size - 44 : 0;
+  }
+
+  /// Путь к записи, которую служба довезла целиком (его же она отдала событием "saved").
+  Future<String> _lastAcceptedPath() async => lastSavedPath;
+
   Future<String> refreshAccepted() async {
     final session = await bridge.acceptedSession();
     if (session.isNotEmpty) acceptedByServer = session;
@@ -182,6 +199,9 @@ class RecordingController {
   int serverReceivedBytes = -1;
 
   /// Сколько байт записи уже лежит на телефоне. Растёт по ходу — по нему видно, что пишется.
+  ///
+  /// Считается из фактического размера файла, а не из таймера: таймер идёт и на паузе, и при
+  /// обрыве, а файл показывает ровно то, что человек уже записал.
   int localBytes = 0;
 
   /// Часы:минуты записи для строки состояния. Пусто — запись ещё не началась.
