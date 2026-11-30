@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .evidence import validate_item
+from .audio_stream import NoSpace
 from .providers.wav_tools import WavRejected, read_wav
 from .models_check import check_models, list_models
 from .sessions import create_session, is_session_id
@@ -300,7 +301,14 @@ def _audio_stream(template: str, session_id: str, payload: dict[str, Any], strea
                                          str(round(len(body) / 1024)) + " КБ звука не записаны. "
                                          "Освободите место — запись на телефоне цела.",
                               "free_bytes": free, "offset": streams.start(session_id).received})
-    answer = streams.append(session_id, body, offset)
+    try:
+        answer = streams.append(session_id, body, offset)
+    except NoSpace as exc:
+        return Response(507, {"error": "insufficient_storage", "kind": "disk",
+                              "message": "На сервере кончилось место: звук не записан. "
+                                         "Освободите место — запись на телефоне цела.",
+                              "free_bytes": exc.free_bytes,
+                              "offset": streams.start(session_id).received})
     answer["session_id"] = session_id
     return Response(200, answer)
 
@@ -628,6 +636,10 @@ def handle(method: str, path: str, raw_body: str = "", *, sender: Any = None,
         # Удаляем запись и разбор вместе: оставить разбор от удалённого звука — значит хранить
         # разговор, который человек попросил убрать.
         removed_audio = store.remove(param) if store is not None else False
+        # Запись, собранная из кусков, лежит отдельным файлом: её тоже убираем, иначе человек
+        # удалил разговор, а звук остался на сервере.
+        if streams is not None and streams.forget(param):
+            removed_audio = True
         removed_digest = digests.remove(param) if digests is not None else False
         if not removed_audio and not removed_digest:
             return Response(404, {"error": "session_not_found", "session_id": param,

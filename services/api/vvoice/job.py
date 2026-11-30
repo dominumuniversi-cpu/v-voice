@@ -56,9 +56,12 @@ def analyze(
     if digests is None:
         return JobResult(503, {"error": "storage_unavailable",
                                 "message": "Сервер не настроен хранить записи и разборы."})
-    # Запись могла прийти кусками и лежать в каталоге, который ведёт приём потока:
-    # гонять её потом ещё раз с телефона не нужно, и «записи нет» здесь означало бы ошибку.
-    stored = store.find(session_id) if store is not None else _streamed(records_dir(), session_id)
+    # Запись могла быть собрана из кусков: тогда в хранилище целых файлов её нет, но файл на диске есть.
+    # Раньше этот путь срабатывал только без хранилища вовсе, а на сервере хранилище есть всегда —
+    # и собранная запись отвечала «такой сессии нет».
+    stored = store.find(session_id) if store is not None else None
+    if stored is None:
+        stored = _streamed(records_dir(), session_id)
     if stored is None:
         return JobResult(404, {"error": "session_not_found",
                                 "message": "Записи с таким идентификатором нет."})

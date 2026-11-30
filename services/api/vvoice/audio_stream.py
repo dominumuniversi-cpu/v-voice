@@ -61,6 +61,14 @@ class StreamState:
         return self.received
 
 
+class NoSpace(Exception):
+    """Место на диске кончилось. Куском больше запись не продолжить."""
+
+    def __init__(self, free_bytes: int) -> None:
+        super().__init__("нет места")
+        self.free_bytes = free_bytes
+
+
 class AudioStreams:
     """Приём звука кусками: одна сессия — один файл, который растёт по ходу разговора."""
 
@@ -95,8 +103,10 @@ class AudioStreams:
             if state is not None:
                 return state
             # Существующий файл — сессия, открытая ранее: продолжаем в него, а не начинаем заново.
-            if path.exists() and path.stat().st_size > HEADER_SIZE:
-                state = StreamState(path=path, received=path.stat().st_size - HEADER_SIZE)
+            # Заголовок в файле уже есть — это продолжение: считаем звук после него, а не заново.
+            # Размер больше заголовка или равен ему — в обоих случаях файл наш, а не чужой.
+            if path.exists() and path.stat().st_size >= HEADER_SIZE:
+                state = StreamState(path=path, received=max(0, path.stat().st_size - HEADER_SIZE))
             else:
                 with open(path, "wb") as handle:
                     handle.write(wav_header(0))
@@ -111,6 +121,9 @@ class AudioStreams:
         state = self.start(session_id)
         with self._lock:
             written = 0
+            if offset < 0:
+                # Отрицательное смещение не бывает осмысленным: это испорченный запрос.
+                raise ValueError("offset")
             if offset > state.received:
                 # Дыра: часть звука до сервера не дошла (обрыв ровно посреди потока).
                 state.gaps += 1
@@ -125,6 +138,11 @@ class AudioStreams:
                 pcm = pcm[skip:]
             if not pcm:
                 return self._answer(state, written=0, gap=0)
+            # Место проверяем здесь, а не только на входе: пока идёт встреча, диск может кончиться,
+            # и тогда кусок должен вернуться человеку отказом, а не оборвать запись наполовину.
+            free = self.free_bytes()
+            if free < len(pcm):
+                raise NoSpace(free)
             with open(state.path, "ab") as handle:
                 handle.write(pcm)
                 handle.flush()
@@ -175,5 +193,20 @@ class AudioStreams:
     def state(self, session_id: str) -> StreamState | None:
         return self._states.get(session_id)
 
-    def forget(self, session_id: str) -> None:
+    def forget(self, session_id: str) -> bool:
+        """Сессия закрылась. Возвращает True, если на диске была её запись — тогда файл стёрт.
+
+        Файл убирается вместе с состоянием: иначе удалённый разговор оставался бы на сервере
+        звуком, который человек попросил убрать.
+        """
         self._states.pop(session_id, None)
+        if not session_id.isalnum():
+            return False
+        path = self.root / (session_id + ".wav")
+        try:
+            if path.exists():
+                path.unlink()
+                return True
+        except OSError:
+            return False
+        return False

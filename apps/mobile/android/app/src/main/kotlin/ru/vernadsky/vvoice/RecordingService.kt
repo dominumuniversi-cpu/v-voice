@@ -47,6 +47,8 @@ class RecordingService : Service() {
     private var recognizer: android.speech.SpeechRecognizer? = null
     // Время старта записи: по нему считаются приблизительные таймкоды фраз с телефона.
     private var startedAtMs: Long = 0
+    // Отказы распознавания подряд: три подряд — микрофон занят записью, дальше не пробуем.
+    private var denied: Int = 0
     private var writer: FileOutputStream? = null
     /// Файл текущей записи: финализация и событие saved должны говорить об этом же файле.
     private var currentFile: File? = null
@@ -70,8 +72,8 @@ class RecordingService : Service() {
             ACTION_STOP -> { stopRecording(); stopSelf(); return START_NOT_STICKY }
             // Перевыпускаем уведомление: иначе кнопка в шторке навсегда осталась бы «Пауза»,
             // даже когда запись уже идёт.
-            ACTION_PAUSE -> { paused = true; RecordingChannel.emitState("paused"); startForegroundWithNotification(); return START_STICKY }
-            ACTION_RESUME -> { paused = false; RecordingChannel.emitState("recording"); startForegroundWithNotification(); return START_STICKY }
+            ACTION_PAUSE -> { paused = true; stopPhoneRecognition(); RecordingChannel.emitState("paused"); startForegroundWithNotification(); return START_STICKY }
+            ACTION_RESUME -> { paused = false; denied = 0; startPhoneRecognition(); RecordingChannel.emitState("recording"); startForegroundWithNotification(); return START_STICKY }
         }
         startForegroundWithNotification()
         startRecording()
@@ -170,7 +172,7 @@ class RecordingService : Service() {
         record.startRecording()
         recorder = record
         RecordingChannel.emitState("recording")
-        startPhoneRecognition()
+        if (denied < 3) startPhoneRecognition()
 
         // Буфер пишется на диск каждые ~200 мс: система может убить процесс, аудио должно остаться.
         worker = Thread {
@@ -249,8 +251,10 @@ class RecordingService : Service() {
     /// может отказать («microphone busy»). Это не ошибка записи — тогда текст придёт из
     /// облачного потока, и человек всё равно увидит расшифровку.
     private fun startPhoneRecognition() {
+        if (running && !paused && recognizer != null) return // уже слушает
         if (!SpeechRecognizer.isRecognitionAvailable(this)) return
         try {
+            stopPhoneRecognition()
             recognizer = SpeechRecognizer.createSpeechRecognizer(this)
             recognizer?.setRecognitionListener(object : RecognitionListener {
                 override fun onPartialResults(partialResults: Bundle?) {
@@ -265,8 +269,16 @@ class RecordingService : Service() {
 
                 override fun onError(error: Int) {
                     // NETWORK_TIMEOUT, NO_MATCH, BUSY и прочие — не повод останавливать запись.
-                    // Пишем в журнал и пробуем снова, пока идёт разговор.
                     Log.i(TAG, "распознавание на телефоне: ошибка " + error)
+                    // Если распознавателю не дают микрофон, он будет отказывать бесконечно, и каждый
+                    // отказ — это захват аудио в борьбе с нашей записью. Три отказа подряд — значит
+                    // на этом телефоне рядом с записью он не работает; текст придёт из облака.
+                    denied += 1
+                    if (denied >= 3) {
+                        Log.i(TAG, "распознавание на телефоне выключаю: микрофон занят записью")
+                        stopPhoneRecognition()
+                        return
+                    }
                     if (running && !paused) restartPhoneRecognition()
                 }
 
@@ -286,6 +298,8 @@ class RecordingService : Service() {
     }
 
     private fun restartPhoneRecognition() {
+        // Пока идёт пауза, микрофон не слушаем: фразы с паузы не должны попадать в разговор.
+        if (!running || paused) return
         try {
             recognizer?.cancel()
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -316,7 +330,9 @@ class RecordingService : Service() {
 
     private fun stopPhoneRecognition() {
         try {
-            recognizer?.stopListening()
+            // Останавливаем и уничтожаем: иначе распознаватель держит микрофон и «ест» звук
+            // из-под нашей записи.
+            recognizer?.cancel()
             recognizer?.destroy()
         } catch (e: Exception) {
             Log.i(TAG, "распознавание на телефоне не остановилось: " + e.message)

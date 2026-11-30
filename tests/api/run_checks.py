@@ -1666,6 +1666,32 @@ _ph_empty = _handle("POST", "/api/v1/sessions/ffffffffffffffff/live-text",
                     device_tokens=None)
 check("phone_text_empty_refused", _ph_empty.status == 400, _ph_empty.status)
 
+# Удалённый разговор не должен оставаться на диске звуком: файл стирается вместе с сессией.
+from vvoice.audio_stream import AudioStreams as _AS  # noqa: E402
+_as = _AS(_td)
+_as.start("cccccccccccccccc")
+_as.append("cccccccccccccccc", b"\x01\x02" * 1600, 0)
+check("stream_file_before_delete", (Path(_td) / "cccccccccccccccc.wav").exists())
+check("stream_file_grows_before_delete", (Path(_td) / "cccccccccccccccc.wav").stat().st_size > HEADER_SIZE)
+_as.finish("cccccccccccccccc")
+check("stream_forget_reports_file", _as.forget("cccccccccccccccc") is True)
+check("stream_forget_removes_file", not (Path(_td) / "cccccccccccccccc.wav").exists())
+check("stream_forget_twice_safe", _as.forget("cccccccccccccccc") is False)
+
+# Европейский повтор: телефон переотправил уже принятый кусок целиком — второй раз не пишем.
+_eu = _AS(_td)
+_eu.start("dddddddddddddddd")
+_eu.append("dddddddddddddddd", b"\x01\x02" * 800, 0)
+_eu_repeat = _eu.append("dddddddddddddddd", b"\x03\x04" * 800, 0)
+check("stream_repeat_keeps_bytes", _eu_repeat.get("received") == 1600, _eu_repeat)
+check("stream_repeat_counts_dropped", _eu_repeat.get("repeated_bytes") == 1600, _eu_repeat)
+# Отрицательное смещение — испорченный запрос: питон-слой его не принимает.
+try:
+    _eu.append("dddddddddddddddd", b"\x01\x02", -5)
+    check("stream_negative_offset_refused", False, "принято")
+except ValueError:
+    check("stream_negative_offset_refused", True)
+
 # Повторный старт той же сессии не должен начинать файл заново: телефон мог переподключиться.
 _again = _h("POST", "/api/v1/sessions/aaaaaaaaaaaaaaaa/audio/start", {}, streams=_streams)
 check("stream_restart_keeps_offset", _again.body.get("offset") == 3 * _body_bytes, _again.body)

@@ -130,29 +130,28 @@ class _ListenScreenState extends State<ListenScreen> {
   /// Открывает разбор: сначала убеждается, что запись отправлена, иначе разбирать нечего.
   Future<void> _openDigest(ApiClient api) async {
     final path = widget.controller.lastSavedPath;
-    // Запись уже едет на сервер кусками по ходу разговора. Догоняем остаток и закрываем приём,
-    // вместо того чтобы пересылать весь файл заново: именно эта пересылка и обрывалась на длинной
+    // Запись по ходу разговора уже едет на сервер кусками. Догоняем остаток и закрываем приём,
+    // вместо того чтобы пересылать весь файл заново: именно эта пересылка обрывалась на длинной
     // записи, оставляя от часа «1:36».
-    if (_liveSessionId != null && path.isNotEmpty) {
-      setState(() => _uploading = true);
+    final liveId = _liveSessionId;
+    if (liveId != null && path.isNotEmpty) {
+      if (mounted) setState(() => _uploading = true);
       await _pumpRecordingAudio(api);
-      final stillSending = _audioOffset != null && api.lastAudioProblem.isNotEmpty;
-      if (!stillSending) {
-        await api.finishRecordingAudio(_liveSessionId!);
-      }
+      // Догон закончился без ошибки — значит последний кусок принят. Ошибка могла быть
+      // в прошлом тике и уже снята успешным куском, поэтому смотрим на неё только сейчас.
+      final caughtUp = api.lastAudioProblem.isEmpty;
       if (mounted) setState(() => _uploading = false);
-      // Файл с телефона больше не пересылаем: сервер уже собрал запись из кусков.
-      // Исключение — промах: если куски не доехали, ниже сработает прежний путь целиком.
-      if (!stillSending) {
-        final started = await api.startAnalysis(_liveSessionId!);
+      if (caughtUp) {
+        await api.finishRecordingAudio(liveId);
+        final started = await api.startAnalysis(liveId);
         if (!started && mounted) widget.controller.lastError = api.lastAnalysisProblem;
         if (!mounted) return;
         final ready = await Navigator.of(context).push<bool>(
-          MaterialPageRoute<bool>(builder: (_) => DigestLoader(api: api, sessionId: _liveSessionId)),
+          MaterialPageRoute<bool>(builder: (_) => DigestLoader(api: api, sessionId: liveId)),
         );
-        // Файл с телефона стираем только после показанного разбора — как и раньше: не удалось
-        // показать, значит копия нужна.
-        if (ready == true && path.isNotEmpty) {
+        // Файл с телефона стираем только после показанного разбора: не удалось показать —
+        // значит копия разговора нужна.
+        if (ready == true) {
           final removed = await deleteRecording(path);
           if (!removed && mounted) {
             ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -162,14 +161,10 @@ class _ListenScreenState extends State<ListenScreen> {
         }
         return;
       }
-      // Куски не доехали (место на сервере или долгий обрыв): ниже файл уйдёт целиком,
-      // как раньше. Это запасной путь, а не основной.
-      _liveSessionId = null;
     }
-    // После удачного разбора по кускам досюда не доходим: там свой выход.
-    if (_liveSessionId != null && stillSending == false) {
-      return;
-    }
+    // Куски не доехали (место на сервере или долгий обрыв): файл уходит целиком под тем же
+    // идентификатором — второй сессии с тем же разговором не появится.
+    _sessionId = liveId;
     if (_sessionId == null && path.isEmpty) {
       // Записи нет — экран разбора сам объяснит, чего не хватает, без выдумок.
       if (!mounted) return;
