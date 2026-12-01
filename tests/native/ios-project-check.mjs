@@ -162,19 +162,20 @@ try {
   // Урезанная копия без ios/ — не повод считать проект сломанным.
 }
 
-// 8. Bridging header обязан быть пустым от тяжёлых импортов.
-// Xcode собирает из него предкомпилированный заголовок (PCH) раньше, чем применяются
-// модульные карты CocoaPods, поэтому '#import "GeneratedPluginRegistrant.h"' (а он тянет
-// <Flutter/Flutter.h>) роняет сборку: "failed to emit precompiled header".
-// Регистрация плагинов живёт в AppDelegate.swift (import Flutter). Проверено 01.12.2026.
+// 8. Bridging header обязан подключать GeneratedPluginRegistrant.h.
+// AppDelegate.swift зовёт GeneratedPluginRegistrant.register(with: self) — это Objective-C
+// класс, и Swift видит его только через bridging header. Раньше правило требовало обратного
+// (убрать импорт, чтобы обойти PCH) — и сборка падала с "Cannot find 'GeneratedPluginRegistrant'
+// in scope" (прогон 46671856107). Эталон Flutter держит импорт: оставить как в шаблоне.
 try {
   const header = fs.readFileSync('apps/mobile/ios/Runner/Runner-Bridging-Header.h', 'utf8');
   const code = header.split('\n').filter((l) => !l.trim().startsWith('//')).join('\n');
-  for (const forbidden of ['GeneratedPluginRegistrant', 'Flutter/Flutter.h', 'Flutter.h']) {
-    if (code.includes(forbidden)) {
-      problems.push('bridging header подключает ' + forbidden + ': PCH не соберётся (модуль Flutter не виден)');
-    }
+  if (!code.includes('#import "GeneratedPluginRegistrant.h"')) {
+    problems.push('bridging header не подключает GeneratedPluginRegistrant.h: Swift не увидит класс');
   }
+  // Заголовок должен быть ASCII: CocoaPods и Nanaimo на кириллице спотыкаются.
+  const bad = [...header].filter((ch) => ch.charCodeAt(0) > 127);
+  if (bad.length > 0) problems.push('bridging header содержит не-ASCII символы (' + bad.length + ')');
 } catch {
   // Урезанная копия без ios/ — не повод считать проект сломанным.
 }
