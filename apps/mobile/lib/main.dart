@@ -582,7 +582,7 @@ class _ListenScreenState extends State<ListenScreen> {
   Future<void> _startWithConsent() async {
     // Повторное нажатие, пока идёт подготовка, ничего не запускает: иначе два прохода
     // подряд поднимают две службы, и вторая честно получает «микрофон занят».
-    if (_starting) return;
+    if (_busy) return;
     setState(() => _starting = true);
     try {
       await _startWithConsentInner();
@@ -643,6 +643,11 @@ class _ListenScreenState extends State<ListenScreen> {
     };
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text), duration: const Duration(seconds: 8)));
   }
+
+  /// Экран занят стартом: пока служба не подтвердила (или не отказала), новое нажатие
+  /// не запускается — иначе второе нажатие в это окно поднимало вторую службу
+  /// и она получала «микрофон занят».
+  bool get _busy => _starting || widget.controller.state == RecordingState.preparing;
 
   /// Идёт запуск записи: второй старт до окончания первого не начинается.
   /// Без этого два быстрых нажатия поднимали две службы, и вторая получала «микрофон занят».
@@ -881,7 +886,7 @@ class _ListenScreenState extends State<ListenScreen> {
                   // Пока идёт подготовка (согласие, предупреждение, настройки), кнопка молчит
                   // и выглядит занятой: иначе человек жмёт повторно от растерянности,
                   // и второй проход спорит с первым за микрофон.
-                  onPressed: _starting
+                  onPressed: _busy
                       ? null
                       : recording
                       ? () async {
@@ -895,7 +900,7 @@ class _ListenScreenState extends State<ListenScreen> {
                           if (scope2 != null) await _pumpRecordingAudio(scope2.config.api);
                         }
                       : _startWithConsent,
-                  child: Text(_starting ? 'Готовлю…' : (recording ? 'Стоп' : 'Слушаю'), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+                  child: Text(_busy ? 'Готовлю…' : (recording ? 'Стоп' : 'Слушаю'), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
                 ),
               ),
             ],
