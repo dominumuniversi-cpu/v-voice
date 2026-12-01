@@ -194,9 +194,11 @@ jobs:
           done
           exit 1
       - name: pack ios build
-        working-directory: apps/mobile/build/ios
+        # Runner.app собирается в build/ios/iphoneos, а архив кладём на уровень выше:
+        # рабочий каталог build/ios давал "ditto: Cannot get the real path for source 'Runner.app'" (прогон 46674095220).
+        working-directory: apps/mobile/build/ios/iphoneos
         run: |
-          ditto -c -k --sequesterRsrc --keepParent Runner.app v-voice-ios-Runner.app.zip
+          ditto -c -k --sequesterRsrc --keepParent Runner.app ../v-voice-ios-Runner.app.zip
       - name: upload ios build
         uses: actions/upload-artifact@v4
         with:
