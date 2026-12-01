@@ -145,6 +145,9 @@ class RecordingController {
 
   Future<void> noteStep(String text) => bridge.noteStep(text);
 
+  /// Открыть системный экран ограничений. Код исхода — как у моста.
+  Future<String> openBatterySettings() => bridge.openBatterySettings();
+
   /// Запоминает, что звук этой записи уже целиком на сервере. Экран больше не возит её заново.
   ///
   /// Привязка к файлу ставится здесь же: цифра «на сервере» относится к конкретной записи,

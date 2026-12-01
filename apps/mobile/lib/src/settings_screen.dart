@@ -197,6 +197,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
   ///
   /// Ошибку не глотаем: если отчёт не сохранился, человек должен знать,
   /// что файла не будет, а не искать его наугад.
+  /// Открывает системный экран ограничений и подсказывает, если диалог не дали.
+  Future<void> _allowBackgroundWork() async {
+    final recorder = widget.recorder;
+    if (recorder == null) return;
+    final opened = await recorder.openBatterySettings();
+    if (!mounted) return;
+    final text = switch (opened) {
+      'не_требуется' => 'Уже разрешено: телефон не мешает записи.',
+      'диалог' => 'Подтвердите разрешение в окне телефона.',
+      'список' => 'Найдите это приложение в списке и разрешите работу в фоне.',
+      _ => 'Прошивка не дала открыть настройки. Найдите приложение в настройках телефона.',
+    };
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
   Future<void> _saveReport() async {
     final path = await widget.recorder?.saveReport();
     if (!mounted) return;
@@ -438,6 +453,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
               OutlinedButton(
                 onPressed: () { _showSteps(); },
                 child: const Text('Показать журнал шагов'),
+              ),
+              // Снять ограничение фоновой работы: раньше это предлагалось диалогом перед
+              // записью — и мешало записи. Здесь его нажимают осознанно и только когда нужно.
+              OutlinedButton(
+                onPressed: () { _allowBackgroundWork(); },
+                child: const Text('Разрешить фоновую работу'),
               ),
             ],
           ),
