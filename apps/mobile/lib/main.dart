@@ -69,6 +69,10 @@ class _ListenScreenState extends State<ListenScreen> {
   final SessionModel session = SessionModel();
   Timer? _ticker;
 
+  /// Подписка на изменения записи. Без неё экран узнавал о старте и отказах службы
+  /// лишь тогда, когда сам что-то нажимал, — а служба говорила в пустоту.
+  StreamSubscription<String>? _changesSub;
+
   /// Периодический догон звука на сервер: работает и в фоне, пока жив процесс приложения.
   Timer? _catchUpTimer;
   final ConsentStore consentStore = ConsentStore(store: prefs.PrefsKeyValueStore());
@@ -660,7 +664,17 @@ class _ListenScreenState extends State<ListenScreen> {
   }
 
   @override
+  void initState() {
+    super.initState();
+    // Служба и контроллер меняют состояние сами — экран обязан это видеть.
+    _changesSub = widget.controller.changes.listen((_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
   void dispose() {
+    _changesSub?.cancel();
     widget.controller.syncListener = null;
     _catchUpTimer?.cancel();
     _ticker?.cancel();
