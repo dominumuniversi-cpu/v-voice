@@ -120,11 +120,15 @@ class MethodChannelBridge implements RecordingBridge {
   }
 
   @override
-  Future<void> openBatterySettings() async {
+  /// Возвращает, что именно открылось: "диалог", "список", "недоступно" или "не_требуется".
+  /// Override обязателен: интерфейс объявляет метод абстрактным с тем же именем.
+  @override
+  Future<String> openBatterySettings() async {
     try {
-      await _method.invokeMethod<String>('openBatterySettings');
+      return await _method.invokeMethod<String>('openBatterySettings') ?? 'неизвестно';
     } catch (_) {
       // Экрана может не быть на прошивке; молчать здесь честнее, чем падать.
+      return 'недоступно';
     }
   }
 }

@@ -20,6 +20,14 @@ import 'src/session_model.dart';
 import 'src/settings_screen.dart';
 import 'src/theme.dart';
 
+/// Что человек выбрал в предупреждении об ограничениях батареи.
+///
+/// Отдельное значение на каждую кнопку, а не bool: «Разрешить» и «Всё равно начать» —
+/// разные действия, и раньше оба сводились к одному, из-за чего настройки открывались
+/// поверх живого диалога.
+enum _BatteryChoice { later, startAnyway, openSettings }
+
+
 /// Точка входа. Экран один: «Слушаю» -> живой текст -> выжимка и задачи.
 void main() => runApp(const VoiceApp());
 
@@ -576,6 +584,18 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
 
   /// Старт с проверкой согласия: без него запись не начинается вовсе.
   Future<void> _startWithConsent() async {
+    // Повторное нажатие, пока идёт подготовка, ничего не запускает: иначе два прохода
+    // подряд поднимают две службы, и вторая честно получает «микрофон занят».
+    if (_starting) return;
+    setState(() => _starting = true);
+    try {
+      await _startWithConsentInner();
+    } finally {
+      if (mounted) setState(() => _starting = false);
+    }
+  }
+
+  Future<void> _startWithConsentInner() async {
     if (!consent.canRecord) {
       final accepted = await showDialog<bool>(
         context: context,
@@ -609,12 +629,49 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
     await widget.controller.start();
   }
 
-  /// Возвращает false, если человек отказался начинать.
+  /// Проверка ограничений батареи перед записью.
+  ///
+  /// Возвращает true, если начинать можно. Запись здесь НЕ запускается: запуск — дело
+  /// вызывающего кода, после закрытия диалога.
+  ///
+  /// Почему так: раньше «Разрешить» и «Всё равно начать» звали controller.start() прямо из
+  /// onPressed, пока диалог ещё жил. Экран перестраивался под работающей нативной службой,
+  /// приложение вылетало, а служба продолжала держать микрофон — следующая попытка получала
+  /// «микрофон занят». Кроме того batteryRestricted() читался сразу после открытия настроек,
+  /// когда человек ещё ничего не нажал, и предупреждение возвращалось бесконечно.
   Future<bool> _warnIfBatteryRestricted() async {
     final bridge = widget.controller.bridge;
     final restricted = await bridge.batteryRestricted();
     if (!restricted || !mounted) return true;
-    final startFromDialog = await showDialog<bool>(
+
+    // 1. Решение принимает человек. Диалог только возвращает выбор, ничего не запуская.
+    final choice = await _askBatteryChoice();
+    if (!mounted) return false;
+
+    switch (choice) {
+      case _BatteryChoice.later:
+        return false;
+      case _BatteryChoice.startAnyway:
+        return true;
+      case _BatteryChoice.openSettings:
+        // 2. Настройки открываем ПОСЛЕ закрытия диалога: иначе поверх экрана настроек
+        //    оставался бы наш диалог, и возврат в приложение выглядел бы как «ничего не произошло».
+        _waitingForBatterySettings = true;
+        final opened = await bridge.openBatterySettings();
+        // Прошивка не дала системный диалог — открылся общий список, где приложение нужно найти
+        // руками. Без подсказки человек видит экран, которого не просил, и возвращается ни с чем.
+        if (opened == 'список' && mounted) {
+          _batteryListHint = true;
+        }
+        return false;
+      case null:
+        return false;
+    }
+  }
+
+  /// Спрашивает, что делать с ограничением батареи. Возвращает выбор, но ничего не выполняет.
+  Future<_BatteryChoice?> _askBatteryChoice() {
+    return showDialog<_BatteryChoice>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Телефон может оборвать запись'),
@@ -622,48 +679,22 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
             'Система ограничивает работу приложений в фоне. На Xiaomi, Huawei и части Samsung запись '
             'может остановиться, когда экран погаснет.'),
         actions: [
-          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Позже')),
           TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
+            onPressed: () => Navigator.of(ctx).pop(_BatteryChoice.later),
+            child: const Text('Позже'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(_BatteryChoice.startAnyway),
             child: const Text('Всё равно начать'),
           ),
           // Главная кнопка — безопасная: ошибиться пальцем в сторону потери записи нельзя.
           FilledButton(
-            onPressed: () async {
-              await bridge.openBatterySettings();
-              if (!mounted) return;
-              // Настройки не гарантируют разрешение: перечитываем факт, а не верим, что человек нажал.
-              final stillRestricted = await bridge.batteryRestricted();
-              if (!mounted) return;
-              if (stillRestricted) {
-                final anyway = await showDialog<bool>(
-                  context: context,
-                  builder: (ctx2) => AlertDialog(
-                    title: const Text('Разрешение не выдано'),
-                    content: const Text(
-                        'Запись начнётся, но система может остановить её, когда экран погаснет. '
-                        'Можно разрешить позже в настройках телефона.'),
-                    actions: [
-                      TextButton(onPressed: () => Navigator.of(ctx2).pop(false), child: const Text('Отмена')),
-                      TextButton(onPressed: () => Navigator.of(ctx2).pop(true), child: const Text('Начать всё равно')),
-                    ],
-                  ),
-                );
-                if (anyway != true) return;
-              }
-              if (mounted) {
-                _forgetAudioStream();
-                await widget.controller.start();
-              }
-            },
+            onPressed: () => Navigator.of(ctx).pop(_BatteryChoice.openSettings),
             child: const Text('Разрешить'),
           ),
         ],
       ),
     );
-    // true — человек выбрал «Всё равно начать»: запись стартует ниже, в _startWithConsent.
-    // false — «Позже», отмена после настроек, или запись уже запущена внутри «Разрешить».
-    return startFromDialog == true;
   }
 
   @override
@@ -730,6 +761,61 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
       final scope = ServerScope.maybeOf(context);
       if (scope != null) _pumpRecordingAudio(scope.config.api);
     }
+    // Вернулись из настроек ограничений — перечитываем факт. Раньше проверка шла сразу после
+    // startActivity(), человек ничего не успевал нажать, и предупреждение возвращалось бесконечно:
+    // настройки открыты «уже всё разрешено», а приложение всё равно жалуется.
+    if (state == AppLifecycleState.resumed && _waitingForBatterySettings) {
+      _waitingForBatterySettings = false;
+      if (_batteryListHint) {
+        _batteryListHint = false;
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(
+          content: Text('Системный диалог недоступен: найдите это приложение в списке и разрешите работу в фоне.'),
+        ));
+      }
+      _checkBatteryAfterReturn();
+    }
+  }
+
+  /// Идёт запуск записи. Кнопка «Слушаю» остаётся нажимаемой всё время подготовки —
+  /// согласие, предупреждение, системные настройки, — и каждое повторное нажатие запускало
+  /// второй проход. Две службы разом: вторая получала «микрофон занят» от первой.
+  bool _starting = false;
+
+  /// Ждём возврата из системных настроек ограничений — только тогда их чтение осмысленно.
+  bool _waitingForBatterySettings = false;
+
+  /// Прошивка не показала системный диалог и открыла общий список: после возврата объясняем,
+  /// что там надо найти приложение. Флаг живёт до следующей проверки.
+  bool _batteryListHint = false;
+
+  /// Человек побывал в настройках. Спрашиваем систему заново и, если разрешение выдано,
+  /// начинаем запись сразу: возвращаться к кнопке ему незачем.
+  Future<void> _checkBatteryAfterReturn() async {
+    final stillRestricted = await widget.controller.bridge.batteryRestricted();
+    if (!mounted) return;
+    if (!stillRestricted) {
+      _forgetAudioStream();
+      await widget.controller.start();
+      return;
+    }
+    // Не выдал — объясняем один раз и больше не переспрашиваем при каждом нажатии.
+    if (!mounted) return;
+    final anyway = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Разрешение не выдано'),
+        content: const Text(
+            'Запись начнётся, но система может остановить её, когда экран погаснет. '
+            'Можно разрешить позже в настройках телефона.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Отмена')),
+          TextButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('Начать всё равно')),
+        ],
+      ),
+    );
+    if (anyway != true || !mounted) return;
+    _forgetAudioStream();
+    await widget.controller.start();
   }
 
   @override
@@ -938,7 +1024,12 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
                 height: 64,
                 child: FilledButton(
                   style: FilledButton.styleFrom(backgroundColor: recording ? VVTheme.live : VVTheme.accent),
-                  onPressed: recording
+                  // Пока идёт подготовка (согласие, предупреждение, настройки), кнопка молчит
+                  // и выглядит занятой: иначе человек жмёт повторно от растерянности,
+                  // и второй проход спорит с первым за микрофон.
+                  onPressed: _starting
+                      ? null
+                      : recording
                       ? () async {
                           await c.stop();
                           if (mounted) setState(() {});
@@ -950,7 +1041,7 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
                           if (scope2 != null) await _pumpRecordingAudio(scope2.config.api);
                         }
                       : _startWithConsent,
-                  child: Text(recording ? 'Стоп' : 'Слушаю', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+                  child: Text(_starting ? 'Готовлю…' : (recording ? 'Стоп' : 'Слушаю'), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
                 ),
               ),
             ],

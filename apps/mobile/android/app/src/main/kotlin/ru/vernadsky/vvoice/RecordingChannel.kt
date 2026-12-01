@@ -3,6 +3,7 @@ package ru.vernadsky.vvoice
 import android.app.ForegroundServiceStartNotAllowedException
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.util.Log
 import io.flutter.plugin.common.BinaryMessenger
@@ -44,7 +45,7 @@ class RecordingChannel(private val context: Context, messenger: BinaryMessenger)
                 // «Телефон разрешает нам работать в фоне» — на Xiaomi/Huawei/Oppo ответ часто нет,
                 // и человек об этом не знает, пока не потеряет запись встречи.
                 "batteryRestricted" -> result.success(batteryRestricted())
-                "openBatterySettings" -> { openBatterySettings(); result.success("ok") }
+                "openBatterySettings" -> result.success(openBatterySettings())
                 // Записи, лежащие на телефоне. Нужны после падения процесса: файл цел (заголовок
                 // WAV обновляется на лету), но приложение о нём не знает — и разговор пропадает.
                 "listRecordings" -> result.success(listRecordings())
@@ -139,16 +140,32 @@ class RecordingChannel(private val context: Context, messenger: BinaryMessenger)
         return !pm.isIgnoringBatteryOptimizations(context.packageName)
     }
 
-    /** Открывает системный экран, где человек снимает ограничение. Сам ничего не разрешает. */
-    private fun openBatterySettings() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
-        val intent = Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    /** Снимает ограничение батареи. Сам ничего не разрешает: решает человек в системном диалоге. */
+    private fun openBatterySettings(): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return "не_требуется"
+        // Сначала прямой запрос именно для нашего приложения. Так делает и battery_plus, и любое
+        // приложение с постоянной записью: система показывает ОДИН диалог «Разрешить?...».
+        // Общий список настроек (ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS) — запасной путь:
+        // в нём сотни строк, нужную на Samsung ещё и искать по нескольким экранам, поэтому
+        // человек видел «там уже всё разрешено» и возвращался ни с чем.
+        val direct = Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+            .setData(Uri.parse("package:" + context.packageName))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         try {
-            context.startActivity(intent)
+            context.startActivity(direct)
+            return "диалог"
         } catch (e: Exception) {
-            // Некоторые прошивки не имеют этого экрана — молча падать нельзя, но и падать незачем.
+            Log.w(TAG, "direct battery request unavailable: " + e.message)
+        }
+        val list = Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            context.startActivity(list)
+            return "список"
+        } catch (e: Exception) {
+            // Некоторые прошивки не имеют и этого экрана — молча падать нельзя, но и падать незачем.
             Log.w(TAG, "battery settings unavailable: " + e.message)
+            return "недоступно"
         }
     }
 
