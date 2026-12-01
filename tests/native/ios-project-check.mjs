@@ -94,6 +94,24 @@ try {
   // Workflow может отсутствовать (например, в копии без .github) — это не повод считать проект сломанным.
 }
 
+// 5. Наш Runner.xcconfig обязан подключать настройки CocoaPods.
+// У проекта своя базовая конфигурация, и CocoaPods её не перезаписывает — молча.
+// Без #include путей к Flutter.framework и флагов линковки в сборке нет, Xcode падает
+// на '#import <Flutter/Flutter.h>' при живых подах (проверено на macOS 01.12.2026).
+try {
+  const runnerCfg = fs.readFileSync('apps/mobile/ios/Flutter/Runner.xcconfig', 'utf8');
+  for (const name of ['Pods-Runner.debug.xcconfig', 'Pods-Runner.release.xcconfig']) {
+    const line = runnerCfg.split('\n').find((l) => l.includes(name));
+    if (!line) {
+      problems.push('Runner.xcconfig не подключает ' + name + ': CocoaPods молча не применён');
+    } else if (!line.trimStart().startsWith('#include?')) {
+      problems.push('Runner.xcconfig подключает ' + name + ' без «?»: без pod install сборка сломается');
+    }
+  }
+} catch {
+  // Файла может не быть в урезанной копии — тогда молчим, как и с workflow.
+}
+
 if (problems.length) {
   console.error('❌ проект Xcode сломан:');
   for (const p of problems) console.error('  ' + p);

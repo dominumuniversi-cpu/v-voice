@@ -1,2 +1,12 @@
-// Пустой файл-расширение для цели Runner: сюда можно добавлять свои настройки сборки,
-// не трогая сгенерированный Generated.xcconfig. Flutter ожидает его наличие.
+// Настройки цели Runner. Свои правки — здесь, не трогая Generated.xcconfig.
+//
+// Первые две строки критичны и подсказаны самим CocoaPods: у проекта своя базовая
+// конфигурация, поэтому CocoaPods не перезаписывает её молча — и без этого #include
+// пути к Flutter.framework и флаги линковки в сборку не попадают. Внешне это
+// «'Flutter/Flutter.h' file not found» на пустом месте (проверено на macOS 01.12.2026).
+//
+// Знак «?» в #include? означает «если файла нет — не ломай сборку»: без pod install
+// (например, чистый клон до первой сборки) проект всё равно откроется.
+#include? "Pods/Target Support Files/Pods-Runner/Pods-Runner.debug.xcconfig"
+#include? "Pods/Target Support Files/Pods-Runner/Pods-Runner.release.xcconfig"
+#include "Generated.xcconfig"
