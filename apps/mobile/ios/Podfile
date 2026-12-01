@@ -1,6 +1,8 @@
-# Стандартный Podfile Flutter. Ключевое: НЕ ставить use_frameworks! —
-# с ним Flutter подключается как отдельный модуль, и Xcode падает на
-# 'Unable to resolve module dependency: Flutter' (проверено на macOS 01.12.2026).
+# Официальный шаблон Flutter (flutter_tools/templates/cocoapods/Podfile-ios-swift).
+# use_frameworks! + use_modular_headers! — обе строки обязательны: без второй
+# CocoaPods не делает модульных карт, и Clang не находит модуль Flutter
+# ('Unable to resolve module dependency: Flutter', macOS 01.12.2026).
+# Отличия от шаблона: platform iOS 13 (нужен нам) и нет цели RunnerTests.
 platform :ios, '13.0'
 
 ENV['COCOAPODS_DISABLE_STATS'] = 'true'
@@ -29,6 +31,9 @@ require File.expand_path(File.join('packages', 'flutter_tools', 'bin', 'podhelpe
 flutter_ios_podfile_setup
 
 target 'Runner' do
+  use_frameworks!
+  use_modular_headers!
+
   flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))
 end
 

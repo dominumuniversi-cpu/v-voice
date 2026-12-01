@@ -142,6 +142,23 @@ try {
   // Урезанная копия без ios/ — не повод считать проект сломанным.
 }
 
+// 7. Podfile обязан совпадать по сути с официальным шаблоном Flutter.
+// use_frameworks! и use_modular_headers! вместе дают модульные карты: без второй
+// Clang не разрешает модуль Flutter и сборка падает на 'Flutter/Flutter.h'.
+// Первые две строки шаблон содержит, третьей нет; проверка ловит обе ошибки.
+try {
+  const podfile = fs.readFileSync('apps/mobile/ios/Podfile', 'utf8');
+  const code = podfile.split('\n').filter((l) => !l.trim().startsWith('#')).join('\n');
+  if (!code.includes('use_frameworks!')) {
+    problems.push('Podfile без use_frameworks!: это строка официального шаблона Flutter');
+  }
+  if (!code.includes('use_modular_headers!')) {
+    problems.push('Podfile без use_modular_headers!: модуль Flutter не разрешится');
+  }
+} catch {
+  // Урезанная копия без ios/ — не повод считать проект сломанным.
+}
+
 if (problems.length) {
   console.error('❌ проект Xcode сломан:');
   for (const p of problems) console.error('  ' + p);
