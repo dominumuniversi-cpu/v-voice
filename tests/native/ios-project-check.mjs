@@ -8,6 +8,7 @@
  * именно это: каждое 24-символьное имя объекта должно быть объявлено в этом же файле.
  */
 import fs from 'node:fs';
+import nodePath from 'node:path';
 
 const path = 'apps/mobile/ios/Runner.xcodeproj/project.pbxproj';
 const text = fs.readFileSync(path, 'utf8');
@@ -38,6 +39,22 @@ for (const [name, marker] of [
   ['настройки приложения', 'INFOPLIST_FILE = Runner/Info.plist;'],
 ]) {
   if (!text.includes(marker)) problems.push('нет обязательного раздела: ' + name);
+}
+
+// 4. Пути файлов должны указывать на существующие файлы. Группа `Configs` не имеет своего
+// каталога, поэтому её пути считаются от ios/: «Debug.xcconfig» Xcode ищет в ios/, а файл
+// лежит в ios/Flutter/. Именно на этом macOS-раннер падал с «Unable to open base configuration».
+{
+  const iosDir = nodePath.dirname(nodePath.dirname(path));
+  for (const m of text.matchAll(/path = ([^;]+); sourceTree = "<group>"; \};/g)) {
+    const file = m[1].trim();
+    if (!/\.(xcconfig|plist|swift|m|h|storyboard|pbxproj)$/.test(file)) continue;
+    const fromIos = nodePath.join(iosDir, file);
+    const fromRunner = nodePath.join(iosDir, 'Runner', file);
+    if (!fs.existsSync(fromIos) && !fs.existsSync(fromRunner)) {
+      problems.push('файл из проекта не найден: ' + file);
+    }
+  }
 }
 
 if (problems.length) {
