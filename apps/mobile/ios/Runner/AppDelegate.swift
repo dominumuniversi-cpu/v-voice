@@ -15,11 +15,14 @@ import UIKit
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
     ) -> Bool {
-        let controller = window?.rootViewController as? FlutterViewController
-        if let controller = controller {
+        // Сначала Flutter (и его плагины), потом канал записи. Раньше было наоборот: на старте
+        // window ещё не готов, контроллер выходил nil, и канал записи не регистрировался вовсе —
+        // кнопка «Слушаю» на iOS молча ничего не делала. Ошибку не было видно, пока iOS не собирался.
+        GeneratedPluginRegistrant.register(with: self)
+        let ready = super.application(application, didFinishLaunchingWithOptions: launchOptions)
+        if let controller = window?.rootViewController as? FlutterViewController {
             recordingChannel = RecordingChannel(messenger: controller.binaryMessenger)
         }
-        GeneratedPluginRegistrant.register(with: self)
-        return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+        return ready
     }
 }

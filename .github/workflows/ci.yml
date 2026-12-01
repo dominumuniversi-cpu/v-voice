@@ -135,11 +135,58 @@ jobs:
           done
           exit 1
       # APK выгружается артефактом: человеку нужна ссылка на скачивание, а не инструкция по сборке.
+      # Release, а не debug: человек ставит сборку на свой телефон и должен получить то, что ведёт
+      # себя как боевое приложение — без отладочных оверлеев и с работающей блокировкой экрана.
+      - name: flutter build apk release
+        working-directory: apps/mobile
+        run: |
+          for attempt in 1 2 3; do
+            flutter build apk --release && exit 0
+            echo "попытка $attempt не удалась, ждём и пробуем снова"
+            sleep 30
+          done
+          exit 1
       - name: upload apk
         uses: actions/upload-artifact@v4
         with:
-          name: v-voice-debug-apk
-          path: apps/mobile/build/app/outputs/flutter-apk/app-debug.apk
+          name: v-voice-android-apk
+          path: apps/mobile/build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
-      # iOS собирается только на macOS: на Linux нет toolchain Apple. Отдельная задача в бэклоге (#35).
+
+  # iOS: на Linux нет toolchain Apple, поэтому сборка идёт на macOS. Проект Runner.xcodeproj
+  # теперь в репозитории — до этого папка ios содержала только наши .swift и шаблон, и собрать
+  # было нечего. Приложение не подписывается: для установки на iPhone нужна подпись учетной
+  # записью Apple. Итог — Runner.app в архиве, ставится через Xcode (Devices and Simulators).
+  ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.24.5"
+          channel: stable
+      - name: flutter pub get
+        working-directory: apps/mobile
+        run: flutter pub get
+      # CocoaPods тянет спецификации с GitHub: частые сборки получают 429 и падают не из-за кода.
+      - name: build ios without codesign
+        working-directory: apps/mobile
+        run: |
+          for attempt in 1 2 3; do
+            flutter build ios --release --no-codesign && exit 0
+            echo "попытка $attempt не удалась, ждём и пробуем снова"
+            sleep 30
+          done
+          exit 1
+      - name: pack ios build
+        working-directory: apps/mobile/build/ios
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent Runner.app v-voice-ios-Runner.app.zip
+      - name: upload ios build
+        uses: actions/upload-artifact@v4
+        with:
+          name: v-voice-ios-build
+          path: |
+            apps/mobile/build/ios/v-voice-ios-Runner.app.zip
+          if-no-files-found: error
 

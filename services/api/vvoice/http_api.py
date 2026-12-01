@@ -1,4 +1,4 @@
-﻿"""HTTP-слой: разбор запросов и сборка ответов без веб-фреймворка.
+"""HTTP-слой: разбор запросов и сборка ответов без веб-фреймворка.
 
 Зачем без FastAPI: чтобы поведение (коды, тела, валидация) проверялось в CI без установки
 фреймворка и без базы. Роуты — чистые функции `handle(method, path, body)`, а тонкая обёртка
@@ -18,6 +18,15 @@ import binascii
 import json
 from dataclasses import dataclass, field
 from typing import Any
+
+
+def _log_stream(message: str) -> None:
+    """Строка журнала о приёме звука кусками. Одна печать, чтобы формат не разъезжался.
+
+    Зачем журнал: когда звук не едет, журнал — единственное место, где это видно. В строках
+    только числа и коды: здесь нет ни текста разговора, ни ключей.
+    """
+    print("[stream] " + message)
 
 from .evidence import validate_item
 from .audio_stream import NoSpace, StreamClosed
@@ -247,6 +256,8 @@ def _audio_stream(template: str, session_id: str, payload: dict[str, Any], strea
             return Response(409, {"error": "already_finished", "session_id": session_id,
                                   "message": "Эта запись уже разобрана: новый приём по ней не открывается."})
         state = streams.start(session_id)
+        _log_stream("приём открыт " + session_id + ": уже принято " + str(state.received)
+                    + " байт, дыр " + str(state.gaps))
         return Response(200, {"session_id": session_id, "offset": state.received,
                               "ready": True, "free_bytes": streams.free_bytes(),
                               "hours_left": streams.hours_left()})
@@ -258,6 +269,10 @@ def _audio_stream(template: str, session_id: str, payload: dict[str, Any], strea
                                   "message": "Эта запись уже разобрана: приём уже закрыт."})
         answer = streams.finish(session_id)
         answer["session_id"] = session_id
+        seconds = int((answer.get("received") or 0) // 32000)
+        _log_stream("приём закрыт " + session_id + ": звука " + str(seconds) + " с, дыр "
+                    + str(answer.get("gaps")) + ", потеряно " + str(answer.get("gap_bytes"))
+                    + " байт, повторов " + str(answer.get("repeated_bytes")))
         return Response(200, answer)
 
     encoded = payload.get("pcm_base64")
@@ -304,16 +319,26 @@ def _audio_stream(template: str, session_id: str, payload: dict[str, Any], strea
     try:
         answer = streams.append(session_id, body, offset)
     except StreamClosed as exc:
+        _log_stream("отказ " + session_id + ": приём уже закрыт, кусок с offset " + str(offset)
+                    + " не принят")
         return Response(409, {"error": "already_finished", "session_id": session_id,
                               "offset": exc.received,
                               "message": "Эта запись уже разобрана: дописывать в неё нельзя."})
     except NoSpace as exc:
+        _log_stream("отказ " + session_id + ": на диске мало места, кусок с offset " + str(offset)
+                    + " не принят")
         return Response(507, {"error": "insufficient_storage", "kind": "disk",
                               "message": "На сервере кончилось место: звук не записан. "
                                          "Освободите место — запись на телефоне цела.",
                               "free_bytes": exc.free_bytes,
                               "offset": streams.start(session_id).received})
     answer["session_id"] = session_id
+    # Каждый пришедший кусок — одной строкой. Если звук «не передаётся», по журналу видно,
+    # пришли ли куски вовсе и шли ли они с дырами и перекрытиями.
+    _log_stream("кусок " + session_id + ": письмо с offset " + str(offset) + ", принято "
+                + str(answer.get("received")) + ", записано " + str(answer.get("written"))
+                + ", дыр " + str(answer.get("gaps")) + " (" + str(answer.get("gap_bytes"))
+                + " байт), повторов " + str(answer.get("repeated_bytes")))
     return Response(200, answer)
 
 
