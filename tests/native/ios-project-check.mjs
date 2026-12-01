@@ -239,6 +239,28 @@ try {
   // Урезанная копия без ios/ — не повод считать проект сломанным.
 }
 
+// 12. Секции проекта сходятся парами Begin/End и в правильном порядке.
+// Однажды маркер "/* End PBXShellScriptBuildPhase section */" склеился с текстом
+// следующего маркера, и CocoaPods упал с непонятным "Dictionary missing value for key \"in\"" —
+// файл перестал быть разбираемым plist, а lenient-проверки этого не заметили.
+try {
+  const pbx = fs.readFileSync('apps/mobile/ios/Runner.xcodeproj/project.pbxproj', 'utf8');
+  const begins = [...pbx.matchAll(/\/\* Begin (PBX\w+) section \*\//g)].map((m) => m[1]);
+  const ends = [...pbx.matchAll(/\/\* End (PBX\w+) section \*\//g)].map((m) => m[1]);
+  if (begins.join(',') !== ends.join(',')) {
+    problems.push('секции проекта не сходятся: begin [' + begins.join(',') + '] против end [' + ends.join(',') + ']');
+  }
+  // Маркер не должен содержать ничего после "*/" — признак склейки двух строк.
+  for (const line of pbx.split('\n')) {
+    if (/\/\* (Begin|End) PBX\w+ section \*\/.+/.test(line)) {
+      problems.push('мусор после маркера секции: ' + line.trim().slice(0, 80));
+      break;
+    }
+  }
+} catch {
+  // Урезанная копия без ios/ — не повод считать проект сломанным.
+}
+
 if (problems.length) {
   console.error('❌ проект Xcode сломан:');
   for (const p of problems) console.error('  ' + p);
