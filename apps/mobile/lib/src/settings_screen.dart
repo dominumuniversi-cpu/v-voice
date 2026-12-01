@@ -19,7 +19,13 @@ import 'theme.dart';
 ///  - «Проверить» сначала прогоняет простые правила на телефоне (пустой ключ, пробел, обрезок)
 ///    и только потом идёт в сеть — так человек получает ответ мгновенно, без ожидания.
 class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({super.key, this.api, this.initialServerUrl = '', this.store, this.consentStore, this.deviceKeyStore, this.initialDeviceKey = ''});
+  const SettingsScreen({super.key, this.api, this.initialServerUrl = '', this.store, this.consentStore, this.deviceKeyStore, this.initialDeviceKey = '', this.initialTrustSelfSigned = false, this.trustStore});
+
+  /// Начальное состояние переключателя доверия сертификату (в тестах — из памяти).
+  final bool initialTrustSelfSigned;
+
+  /// Где хранится доверие сертификату. null — живёт до закрытия экрана (в тестах).
+  final ServerStore? trustStore;
 
   /// Хранилище адреса. Если null — адрес живёт только до закрытия экрана.
   final ServerStore? store;
@@ -60,6 +66,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String? savedNote;
   String? deviceKeyProblemText;
   late bool deviceKeySaved = widget.initialDeviceKey.trim().isNotEmpty;
+
+  /// Доверие самоподписанному сертификату: выключено, пока человек не включил сам.
+  late bool trustSelfSigned = widget.initialTrustSelfSigned;
 
   /// Keeper: одно правило на чтение и запись адреса — то же, что проверено тестами.
   ServerSettingsKeeper? get _keeper => widget.store == null
@@ -252,6 +261,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  /// Сохранение решения о сертификате: сразу в хранилище и сразу в действующую область,
+  /// иначе человек включил переключатель, а запросы ещё идут со старым доверием.
+  Future<void> _setTrust(bool value) async {
+    setState(() => trustSelfSigned = value);
+    await widget.trustStore?.write(value ? '1' : '0');
+    // ?.call, а не ?.(…): у необязанной функции вызов через точку не компилируется.
+    await ServerScope.maybeOf(context)?.onTrustChanged?.call(value);
+  }
+
   @override
   Widget build(BuildContext context) {
     final list = kProviders.where((p) => p.kind == selectedKind).toList();
@@ -287,6 +305,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
               padding: const EdgeInsets.only(top: 6),
               child: Text(savedNote!, style: const TextStyle(color: VVTheme.ok, fontSize: 12)),
             ),
+          const SizedBox(height: 12),
+          // Сертификат стенда. Без этого переключателя телефон честно отказывался говорить
+          // с https на самодельном сертификате, а человек видел «HandshakeException» и не знал,
+          // что нажать. Оба положения описывают последствие словами, а не терминами.
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            value: trustSelfSigned,
+            onChanged: (v) { _setTrust(v); },
+            title: const Text('Доверять сертификату сервера'),
+            subtitle: Text(trustSelfSigned
+                ? 'Включено: телефон примет самоподписанный сертификат этого адреса. Для стенда на своём компьютере это обычно и нужно.'
+                : 'Выключено: телефон требует настоящий сертификат. Для стенда на своём компьютере включите это, иначе запись не отправится.'),
+          ),
           const SizedBox(height: 12),
           // Ключ устройства. Без него сервер с замком отвечает 401, и человек видел лишь
           // «не удалось подключиться» — ввести ключ было негде.

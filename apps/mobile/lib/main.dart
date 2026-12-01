@@ -14,6 +14,7 @@ import 'src/recording_controller.dart';
 import 'src/server_progress.dart';
 import 'src/level_meter.dart';
 import 'src/recovered_screen.dart';
+import 'src/server_error_text.dart';
 import 'src/server_scope.dart';
 import 'src/session_model.dart';
 import 'src/settings_screen.dart';
@@ -34,11 +35,23 @@ class VoiceApp extends StatelessWidget {
       home: ServerScopeLoader(
         store: PrefsServerStore(),
         tokenStore: PrefsTokenStore(),
+        // Решение «доверять ли сертификату стенда» живёт там же, где адрес: одной строкой в памяти.
+        trustStore: PrefsServerStore(key: 'server_trust_self_signed'),
         // Адрес и токен читаются до первого экрана: иначе настройки не действовали бы вовсе.
         child: (_) => ListenScreen(controller: RecordingController(MethodChannelBridge())),
       ),
     );
   }
+}
+
+/// Почему запись не ушла на сервер — словами, а не классом исключения.
+///
+/// Отдельная функция: одна и та же причина приходит из трёх мест экрана, и объяснять её
+/// по-разному было бы нечестно. Сертификат — не «ошибка приложения», а решение человека,
+/// которое он может принять в настройках, поэтому текст называет этот выход.
+String _readProblem(Object error) {
+  if (ServerErrorText.isCertificate(error)) return 'Запись не отправлена. ' + ServerErrorText.certificate;
+  return 'Не удалось прочитать запись: ' + error.toString();
 }
 
 /// Главный экран. Правило интерфейса проекта: одна главная кнопка, индикатор записи
@@ -258,7 +271,7 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
         }
       } catch (e) {
         if (mounted) setState(() => _uploading = false);
-        widget.controller.lastError = 'Не удалось прочитать запись: ' + e.toString();
+        widget.controller.lastError = _readProblem(e);
       }
     }
     if (_sessionId == null) {
@@ -289,7 +302,7 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
         if (mounted) {
           setState(() {
             _uploading = false;
-            widget.controller.lastError = 'Не удалось прочитать запись: ' + e.toString();
+            widget.controller.lastError = _readProblem(e);
           });
         }
         return;
@@ -518,7 +531,7 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
         if (!started) widget.controller.lastError = api.lastAnalysisProblem;
       }
     } catch (e) {
-      widget.controller.lastError = 'Не удалось прочитать запись: ' + e.toString();
+      widget.controller.lastError = _readProblem(e);
     }
     if (!mounted) return;
     setState(() => _uploading = false);
@@ -776,6 +789,8 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
                           // сервер с замком отвечал 401, и человек видел только «не удалось подключиться».
                           deviceKeyStore: PrefsTokenStore(),
                           initialDeviceKey: scope.config.deviceToken,
+                          initialTrustSelfSigned: scope.trustSelfSigned,
+                          trustStore: PrefsServerStore(key: 'server_trust_self_signed'),
                           // Без хранилища отзыв согласия жил бы до закрытия экрана — то есть не жил.
                           consentStore: consentStore,
                         ),

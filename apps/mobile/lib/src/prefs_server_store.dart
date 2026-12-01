@@ -8,7 +8,13 @@ import 'server_store.dart';
 /// Тонкий адаптер: правила «что сохранять» живут в ServerSettingsKeeper и проверяются тестами
 /// без платформенных плагинов.
 class PrefsServerStore implements ServerStore {
-  static const String key = 'server_url';
+  PrefsServerStore({this.key = defaultKey});
+
+  static const String defaultKey = 'server_url';
+
+  /// Ключ в хранилище. Кроме адреса здесь живут одиночные решения человека
+  /// («доверять сертификату стенда») — тот же адаптер, другой ключ.
+  final String key;
 
   @override
   Future<String?> read() async {

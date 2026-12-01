@@ -7,8 +7,16 @@ import 'server_settings.dart';
 /// Одно место, где решается «куда стучимся». Экраны получают готовый ApiClient и не знают,
 /// откуда взялся транспорт: тест подставит заглушку, продакшен — настоящий http.
 class AppConfig {
-  AppConfig({required this.serverUrl, this.deviceToken = '', HttpTransport? transport})
-      : _transport = transport ?? RealHttpTransport(baseUrl: ServerSettings.normalize(serverUrl));
+  AppConfig({
+    required this.serverUrl,
+    this.deviceToken = '',
+    HttpTransport? transport,
+    this.trustSelfSigned = false,
+  }) : _transport = transport ??
+            RealHttpTransport(
+              baseUrl: ServerSettings.normalize(serverUrl),
+              trustSelfSigned: trustSelfSigned,
+            );
 
   /// Адрес по умолчанию: прод-сервер проекта. Меняется на экране настроек.
   static const String defaultServer = '';
@@ -16,6 +24,10 @@ class AppConfig {
   final String serverUrl;
   /// Токен устройства из настроек: сервер без него не пустит, если он не открыт.
   final String deviceToken;
+
+  /// Человек разрешил принимать самоподписанный сертификат этого сервера.
+  /// Хранится в настройках и по умолчанию выключен: доверие должно быть решением, а не удобством.
+  final bool trustSelfSigned;
   final HttpTransport _transport;
 
   ApiClient get api => ApiClient(

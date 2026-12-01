@@ -131,3 +131,36 @@ docker run --rm -v "$(pwd)/apps/mobile/ios:/ios:ro" ruby:3.2 bash -lc \
 
 Проверять результат пуша надо именно `ls-remote`: локальный `git push` может вернуть управление,
 не выполнив передачу, и тогда «запушено» — только на словах.
+
+## Лог сборки: где правда
+
+`flutter build apk` держит вывод Gradle у себя и отдаёт только хвост — при падении видно
+`BUILD FAILED` и ничего больше. Строки `Error:` с файлом и номером строки достаются только
+прямому вызову:
+
+```powershell
+docker run --rm --name vvoice-gradle \
+  -v "E:/!Develop/Vernadsky/VoiceTranscribator:/project" \
+  -v vvoice-pub-cache:/root/.pub-cache -v vvoice-android-sdk:/opt/android-sdk \
+  -v vvoice-gradle-cache:/root/.gradle \
+  -w /project/apps/mobile vvoice-toolchain:flutter-android \
+  /bin/bash -lc "cd android && ./gradlew assembleRelease --console=plain"
+```
+
+Правило: **сборка упала — идём в `./gradlew`, а не в `flutter build`**. Перенаправление вывода
+в файл изнутри контейнера тоже не спасает: обёртка пишет его только при завершении,
+поэтому при зависании журнал остаётся пустым.
+
+Том `vvoice-gradle-cache` обязателен так же, как pub-кэш и SDK: без него каждая сборка
+скачивает Gradle и плагины заново (первый прогон без тома — 5 минут, с томом — 3,5).
+
+## Таксономия ошибок Dart, найденных сборкой (01.12.2026)
+
+| Текст | Что это | Чем закрывается |
+|---|---|---|
+| `The method 'X' isn't defined for the class 'Y'` | метод назван не так, как в интерфейсе | сверить с `abstract class` |
+| `Can't use an expression of type 'F?' as a function` | вызов необязанной функции | `?.call(…)` вместо `?.(…)` |
+| `Operator '<' cannot be called on 'int?'` | `??=` к nullable | промежуточная переменная |
+| `Local variable 'x' can't be referenced before it is declared` | объявление после использования | перенести `final` выше |
+
+Все четыре проверки-скрипта эти ошибки **не видят** — их видит только настоящий компилятор.
