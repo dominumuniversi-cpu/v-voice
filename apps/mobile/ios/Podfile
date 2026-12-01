@@ -1,8 +1,10 @@
-# Официальный шаблон Flutter (flutter_tools/templates/cocoapods/Podfile-ios-swift).
-# use_frameworks! + use_modular_headers! — обе строки обязательны: без второй
-# CocoaPods не делает модульных карт, и Clang не находит модуль Flutter
-# ('Unable to resolve module dependency: Flutter', macOS 01.12.2026).
-# Отличия от шаблона: platform iOS 13 (нужен нам) и нет цели RunnerTests.
+# Official Flutter template (flutter_tools/templates/cocoapods/Podfile-ios-swift).
+# use_frameworks! + use_modular_headers! are BOTH required: without the second one
+# CocoaPods generates no module maps and Clang cannot find the Flutter module
+# ('Unable to resolve module dependency: Flutter', macOS, 2026-12-01).
+# Differences from the template: platform iOS 13 (we need it) and no RunnerTests target.
+# NOTE: keep this file ASCII-only. Non-ASCII comments break CocoaPods 1.17 parsing
+# on macOS 15 with "Dictionary missing value for key \"in\"".
 platform :ios, '13.0'
 
 ENV['COCOAPODS_DISABLE_STATS'] = 'true'

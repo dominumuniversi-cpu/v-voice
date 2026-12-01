@@ -225,6 +225,20 @@ try {
   // Урезанная копия без ios/ — не повод считать проект сломанным.
 }
 
+// 11. Podfile обязан быть ASCII-only.
+// CocoaPods 1.17 на macOS 15 падает на кириллице в комментариях:
+// "[!] Dictionary missing value for key \"in\", expected '=' and found \"P\"".
+// Ловушка стоит одного прогона CI на каждый такой комментарий (проверено 01.12.2026).
+try {
+  const podfile = fs.readFileSync('apps/mobile/ios/Podfile', 'utf8');
+  const bad = [...podfile].filter((ch) => ch.charCodeAt(0) > 127);
+  if (bad.length > 0) {
+    problems.push('Podfile содержит не-ASCII символы (' + bad.length + '): CocoaPods не разберёт файл');
+  }
+} catch {
+  // Урезанная копия без ios/ — не повод считать проект сломанным.
+}
+
 if (problems.length) {
   console.error('❌ проект Xcode сломан:');
   for (const p of problems) console.error('  ' + p);
