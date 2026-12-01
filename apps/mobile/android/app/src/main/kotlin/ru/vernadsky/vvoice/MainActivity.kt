@@ -53,6 +53,10 @@ class MainActivity : FlutterActivity() {
     /// Почему не в configureFlutterEngine: там активность ещё не показана, и часть прошивок
     /// отбрасывает запрос молча. Человек нажимает «Слушаю» — а разрешения нет, и непонятно почему.
     /// Запрос повторяется при возвращении в приложение: отказ не должен закрывать дорогу навсегда.
+    /// Разрешения, спрошенные в этом запуске. Android 13+ после отказа может не показывать
+    /// диалог вовсе — вызов повторялся бы при каждом onResume и выглядел как «окно появляется снова».
+    private val askedThisRun = HashSet<String>()
+
     private fun askPermissions() {
         val missing = ArrayList<String>()
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
@@ -62,7 +66,9 @@ class MainActivity : FlutterActivity() {
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
         ) missing.add(Manifest.permission.POST_NOTIFICATIONS)
+        missing.removeAll(askedThisRun)
         if (missing.isEmpty()) return
+        askedThisRun.addAll(missing)
         CrashLog.step(applicationContext, "спрашиваем разрешения: " + missing.joinToString(","))
         ActivityCompat.requestPermissions(this, missing.toTypedArray(), REQ_PERMISSIONS)
     }
