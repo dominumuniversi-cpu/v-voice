@@ -170,7 +170,18 @@ jobs:
       - name: flutter pub get
         working-directory: apps/mobile
         run: flutter pub get
+      # Зависимость Flutter для Xcode собирается ДО компиляции Swift. Без этого шага
+      # pod install отрабатывал за 1,8 с, Flutter.framework не успевал появиться, и компилятор
+      # падал на '#import <Flutter/Flutter.h>' — причём все три повтора подряд, потому что
+      # повтор шёл в том же незавершённом состоянии.
+      - name: ios pods and framework
+        working-directory: apps/mobile
+        run: |
+          flutter precache --ios
+          cd ios
+          pod install --repo-update
       # CocoaPods тянет спецификации с GitHub: частые сборки получают 429 и падают не из-за кода.
+      # Повтор остаётся, но теперь он начинается с готовыми зависимостями.
       - name: build ios without codesign
         working-directory: apps/mobile
         run: |

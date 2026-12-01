@@ -23,6 +23,8 @@ if (missing.length) {
   problems.push('ссылки на несуществующие объекты: ' + missing.join(', '));
 }
 
+
+
 // 2. Внутри списков проекта не бывает строк, которые не являются ссылкой на объект:
 // такая строка молча выбрасывается, и группа остаётся пустой (CocoaPods падал на этом).
 for (const m of text.matchAll(/children = \(([\s\S]*?)\);/g)) {
@@ -69,6 +71,27 @@ for (const [name, marker] of [
       problems.push('файл из проекта не найден: ' + file);
     }
   }
+}
+
+// 4. В CI перед сборкой Swift обязателен шаг подготовки зависимостей Flutter.
+// Без него Xcode падает на '#import <Flutter/Flutter.h>', и повтор не помогает:
+// он идёт в том же незавершённом состоянии проекта (проверено на macOS 01.12.2026).
+try {
+  const flow = fs.readFileSync('.github/workflows/ci.yml', 'utf8');
+  const start = flow.indexOf('\n  ios:');
+  // Комментарии убираем: строка «# pod install ...» в пояснении иначе считается шагом CI.
+  const iosJob = (start >= 0 ? flow.slice(start) : '')
+      .split('\n')
+      .filter((line) => !line.trimStart().startsWith('#'))
+      .join('\n');
+  if (iosJob && !/pod install/.test(iosJob)) {
+    problems.push('в job ios нет шага pod install: Flutter.framework не успеет появиться');
+  }
+  if (iosJob && !/flutter precache --ios/.test(iosJob)) {
+    problems.push('в job ios нет flutter precache --ios: зависимости iOS могут отсутствовать');
+  }
+} catch {
+  // Workflow может отсутствовать (например, в копии без .github) — это не повод считать проект сломанным.
 }
 
 if (problems.length) {
