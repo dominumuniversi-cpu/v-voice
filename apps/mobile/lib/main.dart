@@ -591,7 +591,11 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
     try {
       await _startWithConsentInner();
     } finally {
-      if (mounted) setState(() => _starting = false);
+      // Флаг снимаем ВСЕГДА, даже когда экрана уже нет: иначе он остался бы поднятым,
+      // и кнопка «Слушаю» навсегда показывала бы «Готовлю…» — приложение, которое
+      // больше не может начать запись. Перерисовка — только если экран жив.
+      _starting = false;
+      if (mounted) setState(() {});
     }
   }
 
