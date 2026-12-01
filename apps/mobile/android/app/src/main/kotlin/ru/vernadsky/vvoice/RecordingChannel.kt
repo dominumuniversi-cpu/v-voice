@@ -41,7 +41,10 @@ class RecordingChannel(private val context: Context, messenger: BinaryMessenger)
                 // запись встала, а она шла. Теперь сервис по этим действиям звук не пишет.
                 "pause" -> { sendAction(RecordingService.ACTION_PAUSE); result.success("ok") }
                 "resume" -> { sendAction(RecordingService.ACTION_RESUME); result.success("ok") }
-                "state" -> result.success(state)
+                // Отвечаем ЖИВЫМ фактом службы, а не полем этого объекта. После падения процесса
+                // канал создаётся заново, и его "idle" врал: служба писала, экран думал, что тихо,
+                // и следующее нажатие поднимало вторую запись — «микрофон занят» от самого себя.
+                "state" -> result.success(liveState())
                 // «Телефон разрешает нам работать в фоне» — на Xiaomi/Huawei/Oppo ответ часто нет,
                 // и человек об этом не знает, пока не потеряет запись встречи.
                 "batteryRestricted" -> result.success(batteryRestricted())
@@ -132,6 +135,12 @@ class RecordingChannel(private val context: Context, messenger: BinaryMessenger)
                 mapOf("path" to it.absolutePath, "name" to it.name,
                       "bytes" to it.length(), "modified_ms" to it.lastModified())
             }
+    }
+
+    /** Что происходит на самом деле: живая служба важнее сохранённого поля. */
+    private fun liveState(): String {
+        if (RecordingService.isRunning) return if (RecordingService.isPausedNow) "paused" else "recording"
+        return state
     }
 
     private fun batteryRestricted(): Boolean {

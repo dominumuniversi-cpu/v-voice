@@ -149,8 +149,8 @@ class RecordingService : Service() {
             ACTION_STOP -> { startForegroundIfNeeded(); finishAndStop(); return START_NOT_STICKY }
             // Перевыпускаем уведомление: иначе кнопка в шторке навсегда осталась бы «Пауза»,
             // даже когда запись уже идёт.
-            ACTION_PAUSE -> { paused = true; stopPhoneRecognition(); RecordingChannel.emitState("paused"); startForegroundWithNotification(); return START_STICKY }
-            ACTION_RESUME -> { paused = false; denied = 0; startPhoneRecognition(); RecordingChannel.emitState("recording"); startForegroundWithNotification(); return START_STICKY }
+            ACTION_PAUSE -> { paused = true; isPausedNow = true; stopPhoneRecognition(); RecordingChannel.emitState("paused"); startForegroundWithNotification(); return START_STICKY }
+            ACTION_RESUME -> { paused = false; isPausedNow = false; denied = 0; startPhoneRecognition(); RecordingChannel.emitState("recording"); startForegroundWithNotification(); return START_STICKY }
             // Экран просит дослать звук: догон уже идёт вместе с записью, будить его незачем.
             ACTION_SYNC -> return START_STICKY
         }
@@ -530,6 +530,7 @@ class RecordingService : Service() {
         val wasRunning = running
         running = false
         isRunning = false
+        isPausedNow = false
         synchronized(syncLock) { syncWake = true; (syncLock as Object).notifyAll() }
         if (!wasRunning && currentFile == null) return
         stopPhoneRecognition()
@@ -1107,6 +1108,8 @@ class RecordingService : Service() {
         /** Идёт ли запись прямо сейчас. Догон нужен только вместе с ней. */
         @Volatile
         var isRunning: Boolean = false
+    /** Правда о паузе для экрана: после перезапуска объекта канала поле "state" врёт. */
+    var isPausedNow: Boolean = false
             private set
         /** Служба создана и ещё не разрушена (даже если запись уже остановлена). */
         @Volatile
