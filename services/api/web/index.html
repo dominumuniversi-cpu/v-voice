@@ -87,7 +87,7 @@ html,body,#digest,#playBox,#transcriptBox,#convs{overflow-anchor:none;-ms-overfl
 <main>
 <div class="card"><div class="rec"><div class="dot" id="dot"></div><div class="timer" id="timer">00:00</div></div>
 <div class="text" id="live">Микрофон выключен. Нажмите «Слушаю».</div>
-<div class="row"><button id="start">Слушаю</button><button id="pause" class="ghost" disabled>Пауза</button><button id="stop" class="ghost" disabled>Стоп</button><button id="analyze" class="ghost" disabled>Разобрать</button></div></div>
+<div class="row"><button id="start">Слушаю</button><button id="pause" class="ghost" disabled>Пауза</button><button id="stop" class="ghost" disabled>Стоп</button><button id="analyze" class="ghost" disabled>Разобрать</button></div><div class="row" style="margin-top:8px"><a id="appDownload" class="ghost small" href="downloads/app-release.apk" download style="padding:6px 10px;border:1px solid var(--line);border-radius:8px;text-decoration:none;color:var(--ink);font-size:12px;min-height:32px;display:inline-flex;align-items:center">Скачать приложение для Android</a></div></div>
 <div class="card" id="digest" style="display:none"><h2 id="digestTitle">Запись</h2>
 <div class="row" style="margin-top:0" id="digestTools">
   <button id="digestRun" class="small" data-main="1" style="display:none">Расшифровать</button>
@@ -578,7 +578,7 @@ async function loadSettings(){
     }else if(problems.length){
       hint.textContent='Выбрано, но не готово: '+problems.join(' и ')+'. Откройте подключение кнопкой «Настроить» и проверьте ключ.';
     }else{
-      hint.textContent='Обе модели подключены. Если ключ неверный, это выяснится при первом разборе — сервер скажет прямо.';
+      hint.textContent='Подключённые модели: распознавание речи и понимание разговора. Если ключ неверный, это выяснится при первом разборе — сервер скажет прямо.';
     }
   }catch(e){box.textContent='Сервер не ответил: '+e.message}
 }

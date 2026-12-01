@@ -48,6 +48,10 @@ jobs:
       # Числа в документе состояния не отстают от кода.
       - name: status numbers
         run: node tests/native/status-numbers-check.mjs
+      # Проект Xcode цел: ссылки в project.pbxproj не висят в пустоте. Локально это
+      # не видно — Xcode есть только на macOS, поэтому ловим до macOS-раннера.
+      - name: ios project
+        run: node tests/native/ios-project-check.mjs
       # Документ о моделях не обещает провайдеров, которых нет в коде.
       # Ловушки стенда /voice/ не теряются (пустой токен, слэш в proxy_pass, префикс).
       - name: stand layout

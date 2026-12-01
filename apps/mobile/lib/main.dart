@@ -383,8 +383,11 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
     if (!await api.hasConnection()) return false;
     final sessionId = _liveSessionId ??= await api.openSession();
     if (sessionId == null) return false;
-    var offset = _audioOffset ??= await api.startRecordingAudio(sessionId);
-    if (offset == null) {
+    // Тип явный и не «int?»: компилятор Dart иначе выводит из «??=» тип int?, и все проверки
+    // ниже в этом теле считались «возможно null» — сборка APK падала на «offset < size».
+    // Такое ловит только настоящая компиляция: наши проверки форматирования этого не видели.
+    final started = await api.startRecordingAudio(sessionId);
+    if (started == null) {
       if (api.alreadyFinished) {
         // Сессию уже закрыли, а новая запись ждёт своей: открываем свежую, иначе звук
         // второй записи уехал бы в чужой разбор или не уехал вовсе.
@@ -395,6 +398,7 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
       _audioOffset = null;
       return false;
     }
+    var offset = _audioOffset = started;
     var size = await fileSizeOf(path);
     var closedByService = false;
     // Сколько кусков подряд не прошло на этом проходе без объяснения от сервера.
@@ -434,14 +438,17 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
         if (silentFailures >= 3) return false;
         continue;
       }
+      // Тип называем явно и объявляем один раз на весь кусок: у переменной, которой присвоили
+      // «??» выше, компилятор видит int?, и объявить её позже места использования нельзя.
+      final int accepted = received;
       if (received < sentFrom + chunk.length) {
         // Сервер не принял хвост целиком — просим его байты на следующем заходе.
-        offset = _audioOffset = received;
+        offset = _audioOffset = accepted;
         size = await fileSizeOf(path);
         continue;
       }
-      offset = _audioOffset = received;
-      if (mounted) setState(() => widget.controller.serverReceivedBytes = received);
+      offset = _audioOffset = accepted;
+      if (mounted) setState(() => widget.controller.serverReceivedBytes = accepted);
       size = await fileSizeOf(path);
     }
     if (closedByService) {

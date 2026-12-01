@@ -1,0 +1,77 @@
+# Инструменты сборки: контейнеры и таблица «кто использует»
+
+Зачем этот файл: на этой машине нет ни Flutter, ни JDK, ни Android SDK. Сборка приложения
+идёт в контейнере, а сам контейнер — общий ресурс. Правило одно: **кто последним закончил
+работу, тот и останавливает**.
+
+## Что есть
+
+| Образ | Что внутри | Для чего |
+|---|---|---|
+| `vvoice-toolchain:flutter-android` | Ubuntu 22.04, JDK 17, Android SDK (platform 34 и 35, build-tools 34), Flutter 3.24.5 | собрать APK |
+
+Тома, которые переживают контейнер (без них каждая сборка качает всё заново и идёт 6 минут
+вместо минуты):
+
+| Том | Куда монтируется | Почему |
+|---|---|---|
+| `vvoice-pub-cache` | `/root/.pub-cache` | пакеты Dart; `--rm` без тома их уничтожает, вторая сборка падает на «Error when reading …pub-cache» |
+| `vvoice-android-sdk` | `/opt/android-sdk` | Flutter сам доустанавливает platform 35 — в контейнере она исчезает вместе с ним |
+
+## Как собрать APK
+
+```powershell
+docker run --rm --name vvoice-build-vvoice ^
+  -v "E:/!Develop/Vernadsky/VoiceTranscribator:/project" ^
+  -v vvoice-pub-cache:/root/.pub-cache ^
+  -v vvoice-android-sdk:/opt/android-sdk ^
+  -w /project/apps/mobile vvoice-toolchain:flutter-android ^
+  flutter build apk --release
+```
+
+Готовый файл: `apps/mobile/build/app/outputs/flutter-apk/app-release.apk`. Контейнер удаляется
+сам (`--rm`), образ и тома остаются — следующая сборка быстрее.
+
+## Таблица «кто использует»
+
+Перед запуском проверьте `docker ps --filter "name=vvoice-build"`. Контейнер занимает имя
+`vvoice-build-<проект>`, чтобы не столкнуться с чужим.
+
+| Проект | Контейнер | Начал | Закончил | Кто останавливает |
+|---|---|---|---|---|
+| v-voice | `vvoice-build-vvoice` | через `docker run` | когда процесс вышел | **тот, кто последним** — `docker stop` / процесс завершается сам |
+
+Если контейнер нужен двум проектам одновременно, второй ждёт: инструмент один, а Gradle
+деревья сборки друг друга не любит. Останавливает тот, кто последним закончил работу.
+
+## Что нельзя собрать в контейнере
+
+| Что | Почему |
+|---|---|
+| iOS (`.ipa`) | Xcode и компилятор Swift есть только на macOS. Docker-образ macOS работает только на Apple-железе |
+| Подпись для iPhone | нужен ваш Apple ID и сертификат (Personal Team — 7 дней) |
+
+На Windows остаётся только нативная сборка Android. Проверка iOS-кода — macOS-раннер в CI
+(`.github/workflows/ci.yml`, job `ios`): `flutter build ios --release --no-codesign`.
+
+## Ловушки, на которые уже наступили
+
+| Симптом | Причина | Лечение |
+|---|---|---|
+| сборка падает на `Error when reading /root/.pub-cache` | запуск без тома: кэш умер вместе с контейнером | том `vvoice-pub-cache` |
+| каждая сборка 6 минут | SDK 35 ставится заново | том `vvoice-android-sdk` |
+| `Error: Operator '<' cannot be called on 'int?'` или `'int?' can't be assigned` | `??=` даёт тип `int?`, текстовые проверки этого не видят | объявить `final int x = value;` после проверки на null, до первого использования |
+| `pwsh` пишет `spawn powershell.exe ENOENT` | `workdir` в корне проекта | запускать из папки по умолчанию |
+
+## iOS: что можно и что нельзя
+
+| Возможность | Есть ли на этой машине | Где проверяется |
+|---|---|---|
+| Собрать приложение iOS | **нет** — нужен Xcode/macOS | job `ios` в CI (macos-latest, `--no-codesign`) |
+| Подписать для iPhone | **нет** — нужен Apple ID и сертификат | только вручную на Mac или через CI с ключом |
+| PWA на iPhone | да, без Mac | стенд по https, «Добавить на экран Домой» |
+
+Урок 01.12.2026: `pod install` падал с «XCConfigurationList … unknown UUID» — в
+`iOS/Runner.xcodeproj/project.pbxproj` ссылки на xcconfig вели на несуществующие объекты
+(`…C005/…C006/…C007` вместо `…0A0D/…0A0E/…0A0F`). Такую поломку ловит только проверка ссылок:
+`node .tmp/pbxcheck.mjs` (объявлено 34 объекта, 34 ссылки, висячих нет).

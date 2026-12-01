@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show debugPrint;
+
 import 'digest_model.dart';
 
 /// Транспорт HTTP: подменяется в тестах, поэтому логика клиента проверяется без сети.
@@ -199,10 +201,12 @@ class ApiClient {
         {'pcm_base64': base64Encode(pcm), 'offset': offset},
         headers: _headers,
       );
-    } catch (_) {
+    } catch (e) {
       // Сервер не ответил вовсе. Причину называем словами: пустое поле выглядело как «всё
-      // хорошо», и вызывающий не отличал обрыв связи от отказа сервера.
+      // хорошо», и вызывающий не отличал обрыв связи от отказа сервера. Саму ошибку тоже
+      // называем — без неё в телефоне не понять, что это было: отказ DNS, таймаут или сброс.
       lastAudioProblem = 'Сервер не ответил — звук пока не ушёл.';
+      debugPrint('[vvoice] append offset=' + offset.toString() + ' не ушёл: ' + e.toString());
       return null;
     }
     final (code, body) = reply;

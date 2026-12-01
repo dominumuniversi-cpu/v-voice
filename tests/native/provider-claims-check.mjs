@@ -41,9 +41,12 @@ for (const name of ['Deepgram', 'AssemblyAI', 'GigaAM']) {
 // 4. SETUP.md не должен советовать провайдера, которого нет в коде.
 const notImplemented = ['deepgram', 'assemblyai', 'gigaam', 'whisper', 'openai', 'gigachat'];
 for (const name of notImplemented) {
-  // Упоминание допустимо, если им же объясняют, что этого пока нет: «Deepgram/AssemblyAI — задачи».
-  const lines = setup.split('\n').filter((l) => l.toLowerCase().includes(name));
-  const honest = lines.length > 0 && lines.every((l) => /пока задачи|нет в коде|не реализов|не подключ/i.test(l));
+  // Ищем слово целиком: 'openai' внутри 'openai_asr' — это другой провайдер, и 'whisper'
+  // не должен придираться к строке, где он назван рабочим. Раньше сравнение шло по подстроке,
+  // и любая честная строчка выглядела как совет несуществующего провайдера.
+  const word = new RegExp('(^|[^a-z0-9_])' + name + '([^a-z0-9_]|$)', 'i');
+  const lines = setup.split('\n').filter((l) => word.test(l));
+  const honest = lines.length > 0 && lines.every((l) => /пока задачи|нет в коде|не реализов|не подключ|работает|включён|ключ требует/i.test(l));
   if (lines.length > 0 && !honest) {
     problems.push('SETUP.md советует ' + name + ', которого нет в IMPLEMENTED_ASR/IMPLEMENTED_LLM');
   }

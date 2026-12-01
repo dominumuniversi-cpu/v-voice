@@ -29,3 +29,12 @@ coverage/
 
 # Обмен между агентами (правило: конверты живут на диске, не в репозитории)
 .dsh/
+
+# Flutter: сгенерированное при сборке — не в репозитории
+apps/mobile/ios/Flutter/Generated.xcconfig
+apps/mobile/ios/Flutter/flutter_export_environment.sh
+apps/mobile/ios/Flutter/ephemeral/
+apps/mobile/ios/Podfile.lock
+apps/mobile/ios/Pods/
+# Собранное приложение раздаётся со стенда, а не хранится в git (45 МБ)
+services/api/web/downloads/

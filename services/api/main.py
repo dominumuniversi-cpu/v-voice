@@ -307,6 +307,38 @@ class Handler(BaseHTTPRequestHandler):
             left -= len(piece)
         return b''.join(parts).decode('utf-8', errors='replace')
 
+    def _serve_download(self) -> bool:
+        """Отдаёт собранное приложение по /voice/downloads/<файл>.
+
+        Зачем файл живёт рядом со страницей: человек ставит приложение с того же адреса,
+        что и открывает стенд. Отдельный файлообменник не нужен, а ссылку можно передать
+        кому угодно внутри сети. Токен здесь не спрашивается: сам файл — не данные разговоров,
+        а сборка; защищены только /api/v1/*.
+        """
+        path = _safe_path(self.path)
+        prefix = '/voice/downloads/'
+        if not path.startswith(prefix):
+            return False
+        name = path[len(prefix):]
+        # Только имя файла: '../' и вложенность не даём читать чужое из образа.
+        if not name or '/' in name or '\\' in name or name.startswith('.'):
+            self._respond(404, {'error': 'no_file', 'message': 'Такого файла нет.'})
+            return True
+        target = Path(__file__).resolve().parent / 'web' / 'downloads' / name
+        if not target.is_file():
+            self._respond(404, {'error': 'no_file', 'message': 'Такого файла нет.'})
+            return True
+        body = target.read_bytes()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/vnd.android.package-archive'
+                         if name.endswith('.apk') else 'application/octet-stream')
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Content-Disposition', 'attachment; filename="' + name + '"')
+        self.send_header('Cache-Control', 'no-cache')
+        self.end_headers()
+        self.wfile.write(body)
+        return True
+
     def _serve_page(self) -> bool:
         """Отдаёт веб-экран стенда на /voice/ и /voice.
 
@@ -331,7 +363,7 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def _dispatch(self, method: str) -> None:
-        if method == 'GET' and self._serve_page():
+        if method == 'GET' and (self._serve_page() or self._serve_download()):
             return
         # Стенд живёт под /voice/ за nginx, и префикс приходит внутри пути. Без снятия
         # /voice/api/v1/health превратится в 404, хотя сервер здоров.
