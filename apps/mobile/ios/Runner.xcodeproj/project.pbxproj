@@ -204,7 +204,7 @@
 /* Begin XCBuildConfiguration section */
 		2F1A0000000000000001011 /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 2F1A00000000000000000A0D /* Debug.xcconfig */;
+			baseConfigurationReference = 2F1A00000000000000000A0F /* Runner.xcconfig */;
 			buildSettings = {
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
@@ -230,7 +230,7 @@
 		};
 		2F1A0000000000000001012 /* Release */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 2F1A00000000000000000A0E /* Release.xcconfig */;
+			baseConfigurationReference = 2F1A00000000000000000A0F /* Runner.xcconfig */;
 			buildSettings = {
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
