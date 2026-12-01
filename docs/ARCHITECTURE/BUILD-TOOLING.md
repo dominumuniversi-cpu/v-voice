@@ -91,3 +91,30 @@ docker run --rm --name vvoice-build-vvoice ^
 Журналы читаются токеном GitHub (`secrets/github-actions.md`, право только на чтение Actions):
 запуски, шаги, строки падений. Пуш — отдельно, git с `GIT_TERMINAL_PROMPT=0`, иначе команда
 ждёт ввода пароля и «виснет» без вывода.
+
+## Что делать, когда упал job ios
+
+Порядок разбора (проверено на трёх подряд падениях 01.12.2026):
+
+| Шаг | Что смотреть | Как отличить |
+|---|---|---|
+| 1 | первая строка `### Error` в секции CocoaPods | ошибка **наша**, в проекте: UUID, пути, пустые ссылки |
+| 2 | `Error (Xcode): …` | наша ошибка в настройках сборки или в Swift |
+| 3 | `Target kernel_snapshot_program` / `Error:` с именем `.dart` | ошибка в Dart — чинится локально, `flutter analyze` |
+| 4 | строка `The following build commands failed` | называет файл и фазу, идти от неё |
+
+Правило: **нижняя строка журнала почти всегда бесполезна** (`exit code 1`), правду говорит
+секция выше. И ещё: `pod install` повторяется до трёх раз, поэтому одна и та же ошибка в журнале
+встречается трижды — это одна проблема, а не три.
+
+Локально проект проверяется без Mac:
+`node tests/native/ios-project-check.mjs` — ссылки, пути файлов, состав групп.
+
+Совсем строгая проверка (как внутри CocoaPods) — та же библиотека в контейнере:
+
+```powershell
+docker run --rm -v "$(pwd)/apps/mobile/ios:/ios:ro" ruby:3.2 bash -lc \
+  "gem install xcodeproj --no-document && ruby -e 'Xcodeproj::Project.open(\"/ios/Runner.xcodeproj\"); puts :ok'"
+```
+
+`ok` без предупреждений — проект читается так же, как его прочитает macOS-раннер.
