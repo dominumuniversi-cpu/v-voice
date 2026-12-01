@@ -19,6 +19,8 @@ const ALLOWED = new Map([
   ['updateShouldNotify', 'переопределение InheritedWidget'],
   ['initState', 'переопределение State'],
   ['dispose', 'переопределение State'],
+  // Наблюдатель жизненного цикла: метод зовёт сам Flutter через addObserver(this), а не наш код.
+  ['didChangeAppLifecycleState', 'переопределение WidgetsBindingObserver'],
 ]);
 
 function files(dir) {

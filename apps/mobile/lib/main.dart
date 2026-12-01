@@ -139,6 +139,10 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
     parts.add(progress.mainText());
     final lag = progress.lagText();
     if (lag != null) parts.add(lag);
+    // «звук ещё на телефоне N» — подпись, ради которой server_progress и заведён:
+    // отставание здесь выглядит очередью, а не сбоем.
+    final phone = progress.phoneText();
+    if (phone != null) parts.add(phone);
     if (c.phoneText.isNotEmpty) parts.add('телефон слышит: "' + c.phoneText + '"');
     return parts.join(' · ');
   }
