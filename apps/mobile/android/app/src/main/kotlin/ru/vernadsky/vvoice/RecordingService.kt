@@ -772,7 +772,12 @@ class RecordingService : Service() {
                 .put("pcm_base64", android.util.Base64.encodeToString(chunk, android.util.Base64.NO_WRAP))
                 .put("offset", offset)
                 .toString()
-            val sent = postJson(api + "/api/v1/sessions/" + session + "/audio/append", body)
+            var sent = postJson(api + "/api/v1/sessions/" + session + "/audio/append", body)
+            // Сбой связи или сервера — один повтор того же куска: без него мигание сети
+            // оставляло дыру в архивной записи, а повтор с тем же смещением серверу безопасен.
+            if (sent.code <= 0 || sent.code >= 500) {
+                sent = postJson(api + "/api/v1/sessions/" + session + "/audio/append", body)
+            }
             if (sent.code == 409) return false
             if (sent.code in 400..499) return true
             if (sent.code != 200) return false
@@ -926,13 +931,29 @@ class RecordingService : Service() {
                 .put("pcm_base64", android.util.Base64.encodeToString(chunk, android.util.Base64.NO_WRAP))
                 .put("offset", start)
                 .toString()
-            val sent = postJson(api + "/api/v1/sessions/" + session + "/audio/append", body)
+            var sent = postJson(api + "/api/v1/sessions/" + session + "/audio/append", body)
+            if (sent.code <= 0 || sent.code >= 500) {
+                // Связь моргнула или сервер ответил сбоем: один повтор ТОГО ЖЕ куска. Раньше
+                // здесь был молчаливый выход из прохода, и при мигающей сети кусок пропускался
+                // вовсе — указатель уходил вперёд, а на сервере оставалась дыра.
+                sent = postJson(api + "/api/v1/sessions/" + session + "/audio/append", body)
+            }
             if (sent.code == 409 && JSONObject(sent.body).optString("error") == "already_finished") {
                 syncClosed = true
                 notifyAccepted(session)
                 return
             }
-            if (sent.code != 200) return
+            if (sent.code <= 0 || sent.code >= 500) {
+                // Связи нет совсем: указатель оставляем на месте, следующий проход повторит
+                // ровно этот кусок. Продолжать проход вхолостую нечего.
+                return
+            }
+            if (sent.code != 200) {
+                // Отказ сервера с причиной (413 неверной длины, 400 негодный кусок, 507 место).
+                // Повторять тот же кусок бессмысленно, но и молчать нельзя: причина видна в шторке.
+                Log.w(TAG, "кусок не принят, код " + sent.code + " — " + sent.body.take(200))
+                return
+            }
             // received — это объём звука на сервере; для (теле)видимой цифры и для экрана
             // к нему нужен 44-байтный WAV-заголовок, который лежит в нашем файле. Иначе
             // «received» отставал бы от файла ровно на заголовок, и приём закрылся бы неполным.
@@ -982,25 +1003,36 @@ class RecordingService : Service() {
         return if (reply.code == 200) JSONObject(reply.body).optString("session_id").ifEmpty { null } else null
     }
 
+    /// Ответ сервера. code = 0 — ответа не было вовсе (нет сети, таймаут): это не отказ сервера,
+    /// и повторять такой кусок безопасно и нужно.
     private data class Reply(val code: Int, val body: String)
 
     /// Мелкий POST формы JSON: тянуть сюда HTTP-клиент ради двух вызовов незачем.
+    ///
+    /// Исключение сети наружу не выходит: code = 0. Раньше обрыв связи вылетал исключением
+    /// сквозь проход догона, и вызывающий не мог отличить «сервер отказал» от «ответа не было».
     private fun postJson(url: String, body: String): Reply {
-        val connection = URL(url).openConnection() as HttpURLConnection
         return try {
-            connection.requestMethod = "POST"
-            connection.connectTimeout = 15_000
-            connection.readTimeout = 60_000
-            val key = deviceKey()
-            if (key.isNotEmpty()) connection.setRequestProperty("Authorization", "Bearer " + key)
-            connection.setRequestProperty("Content-Type", "application/json")
-            connection.doOutput = true
-            connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            val code = connection.responseCode
-            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            Reply(code, stream?.bufferedReader()?.use { it.readText() } ?: "")
-        } finally {
-            connection.disconnect()
+            val connection = URL(url).openConnection() as HttpURLConnection
+            try {
+                connection.requestMethod = "POST"
+                connection.connectTimeout = 15_000
+                connection.readTimeout = 60_000
+                val key = deviceKey()
+                if (key.isNotEmpty()) connection.setRequestProperty("Authorization", "Bearer " + key)
+                connection.setRequestProperty("Content-Type", "application/json")
+                connection.doOutput = true
+                connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                val code = connection.responseCode
+                val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+                Reply(code, stream?.bufferedReader()?.use { it.readText() } ?: "")
+            } finally {
+                connection.disconnect()
+            }
+        } catch (e: Exception) {
+            // Сеть недоступна или сервер молчит. Это не отказ сервера: кусок не принят и повторится.
+            Log.i(TAG, "сервер не ответил: " + e.message)
+            Reply(0, "")
         }
     }
 

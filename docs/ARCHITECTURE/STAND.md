@@ -46,6 +46,19 @@ docker run -d --name voice-app --network npc-proxy-net --restart unless-stopped 
 docker exec proxy nginx -s reload
 ```
 
+## Сбор журнала для проверки
+
+Проверка потока звука с телефона делается по журналу: на каждый кусок сервер печатает строку `[stream]`.
+
+```powershell
+powershell -NoProfile -File tools\stand-logs.ps1          # последние 400 строк
+powershell -NoProfile -File tools\stand-logs.ps1 -Tail 2000
+```
+
+Скрипт кладёт весь журнал в `.tmp\stand-<время>.log` и печатает разбор: строки приёма звука
+(«кусок …: письмо с offset, принято, записано, дыр, повторов») и ошибки. Без Flutter на машине это
+главный способ увидеть, доходит ли звук.
+
 ## Маршрут nginx
 
 `E:\DockerData\nginx\stands\voice.conf` — отдельный файл. Остальные роуты (sc, agentos, npc-hook)

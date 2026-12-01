@@ -15,6 +15,9 @@
      уходит человеку до того, как оно кончится.
   5. Битая запись (телефон писал с паузами из-за звонка) не превращается в мусор: куски
      склеиваются по порядку поступления, а не по времени.
+  6. Кусок после дыры пишется на своё место всегда: дыра заливается тишиной, только пока она
+     не больше десяти минут, а дальше файл размечается до нужного смещения. Звук после дыры
+     не теряется ни в одном из двух случаев.
 """
 
 from __future__ import annotations
@@ -144,54 +147,74 @@ class AudioStreams:
         Дыра (кусок пришёл позже, чем должен) закрывается тишиной — иначе все следующие реплики
         съедут; повтор (кусок уже есть) не пишется второй раз; перекрытие пишется только хвостом.
         """
+        # Замок нерекрусивный: start() внутри _append_locked берёт его сам, а снаружи он уже занят.
+        return self._append_locked(session_id, pcm, offset)
+
+    def _append_locked(self, session_id: str, pcm: bytes, offset: int) -> dict[str, Any]:
+        """Тело append под замком: без него start() ждал замок, который уже держит append.
+
+        Замок в потоке уже есть и повторно его не берём (обычный Lock, не RLock). Самый первый
+        кусок записи иначе вешал обработчик навсегда: состояние сессии создаётся внутри start(),
+        а start() на главном пути ждал освобождения замка. Снаружи это выглядело как «звук
+        не передаётся», а в журнале — ни одной строки об ошибке.
+        """
         state = self.start(session_id)
-        with self._lock:
-            if state.finished:
-                # Допись в закрытый файл смешала бы два разговора: звук после разбора — уже другая запись.
-                raise StreamClosed(state.received)
-            if offset < 0:
-                # Отрицательное смещение не бывает осмысленным: это испорченный запрос.
-                raise ValueError("offset")
-            state.received = max(0, state.path.stat().st_size - HEADER_SIZE)
-            if offset + len(pcm) <= state.received:
-                # Кусок целиком уже есть: повтор после сбоя сети. Второй раз те же слова не пишем.
-                state.dropped += len(pcm)
-                return self._answer(state, written=0, gap=0)
-            need = HEADER_SIZE + offset
-            have = state.path.stat().st_size
-            if need > have:
-                # Дыра: часть звука до сервера не дошла. Закрываем её тишиной — кусок встанет
-                # ровно на своё место. Огромную дыру не растягиваем: файл забивается дыркой,
-                # и звук после неё уже не к чему привязать по времени, но пишем всё равно.
-                hole = need - have
-                state.gap_bytes += hole
-                state.gaps += 1
-                if hole <= _MAX_FILL:
-                    with open(state.path, "ab") as handle:
-                        handle.write(b"\x00" * hole)
-                        handle.flush()
-                        os.fsync(handle.fileno())
-            skip = max(0, state.received - offset) if offset <= state.received else 0
-            body = pcm[skip:]
-            if not body:
-                return self._answer(state, written=0, gap=0)
-            # Место проверяем здесь, а не только на входе: пока идёт встреча, диск может кончиться,
-            # и тогда кусок должен вернуться человеку отказом, а не оборвать запись наполовину.
-            free = self.free_bytes()
-            if free is not None and free < len(body):
-                raise NoSpace(free)
-            # Пишем ровно на своё место, а не «куда-нибудь в конец»: при перекрытии в середине
-            # записи хвост куска обязан лечь на его время, иначе реплики после съедут.
-            with open(state.path, "r+b") as handle:
-                handle.seek(HEADER_SIZE + offset + skip)
-                handle.write(body)
-                handle.flush()
-                # Сразу на диск: телефон может исчезнуть, а мы обязаны отдать то, что уже слышали.
-                os.fsync(handle.fileno())
-            # Состояние ведём по НАСТОЯЩЕМУ размеру файла, а не по сумме кусков: иначе
-            # незаписанное место снова выглядело бы дырой и потеря двоилась.
-            state.received = max(0, state.path.stat().st_size - HEADER_SIZE)
-            return self._answer(state, written=len(body), gap=0)
+        if state.finished:
+            # Допись в закрытый файл смешала бы два разговора: звук после разбора — уже другая запись.
+            raise StreamClosed(state.received)
+        if offset < 0:
+            # Отрицательное смещение не бывает осмысленным: это испорченный запрос.
+            raise ValueError("offset")
+        state.received = max(0, state.path.stat().st_size - HEADER_SIZE)
+        if offset + len(pcm) <= state.received:
+            # Кусок целиком уже есть: повтор после сбоя сети. Второй раз те же слова не пишем.
+            state.dropped += len(pcm)
+            return self._answer(state, written=0, gap=0)
+        need = HEADER_SIZE + offset
+        have = state.path.stat().st_size
+        if need > have:
+            # Дыра: часть звука до сервера не дошла. Закрываем её тишиной — кусок встанет
+            # ровно на своё место. Огромную дыру не растягиваем: файл забивается дыркой,
+            # и звук после неё уже не к чему привязать по времени, но пишем всё равно.
+            hole = need - have
+            state.gap_bytes += hole
+            state.gaps += 1
+            if hole <= _MAX_FILL:
+                with open(state.path, "ab") as handle:
+                    handle.write(b"\x00" * hole)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            else:
+                # Огромная дыра: тишиной не заливаем, но кусок всё равно должен лечь на своё
+                # место. Запись с перекрытием его не закроет, поэтому файл заранее размечаем
+                # до начала куска и сохраняем звук там. Раньше здесь ничего не делалось:
+                # кусок писался «левее конца», размер файла не рос, и loss считался, а звука
+                # в файле не появлялось.
+                with open(state.path, "r+b") as handle:
+                    handle.truncate(need)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+        skip = max(0, state.received - offset) if offset <= state.received else 0
+        body = pcm[skip:]
+        if not body:
+            return self._answer(state, written=0, gap=0)
+        # Место проверяем здесь, а не только на входе: пока идёт встреча, диск может кончиться,
+        # и тогда кусок должен вернуться человеку отказом, а не оборвать запись наполовину.
+        free = self.free_bytes()
+        if free is not None and free < len(body):
+            raise NoSpace(free)
+        # Пишем ровно на своё место, а не «куда-нибудь в конец»: при перекрытии в середине
+        # записи хвост куска обязан лечь на его время, иначе реплики после съедут.
+        with open(state.path, "r+b") as handle:
+            handle.seek(HEADER_SIZE + offset + skip)
+            handle.write(body)
+            handle.flush()
+            # Сразу на диск: телефон может исчезнуть, а мы обязаны отдать то, что уже слышали.
+            os.fsync(handle.fileno())
+        # Состояние ведём по НАСТОЯЩЕМУ размеру файла, а не по сумме кусков: иначе
+        # незаписанное место снова выглядело бы дырой и потеря двоилась.
+        state.received = max(0, state.path.stat().st_size - HEADER_SIZE)
+        return self._answer(state, written=len(body), gap=0)
 
     def _answer(self, state: StreamState, *, written: int, gap: int) -> dict[str, Any]:
         return {

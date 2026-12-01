@@ -1,4 +1,4 @@
-﻿"""test_evidence.py без pytest — прогон на чистом Python.
+"""test_evidence.py без pytest — прогон на чистом Python.
 
 Импортирует ровно те же функции валидатора, что и pytest-файл, и проверяет те же утверждения,
 чтобы поведение было проверено уже сейчас. Запуск: python tests/api/run_checks.py
@@ -1888,6 +1888,70 @@ _raw = _h("POST", "/api/v1/sessions/eeeeeeeeeeeeeeee/audio/append",
           {"pcm_base64": _b64.b64encode(b"\x01\x02" * 4000).decode(), "offset": 0},
           streams=AudioStreams(_tp()))
 check("stream_raw_pcm_accepted", _raw.status == 200 and _raw.body.get("received") == 8000, _raw.body)
+
+# Первый же кусок НОВОЙ сессии не должен висеть: append сам поднимает сессию (start внутри
+# под замком), и второй захват того же замка вешал обработчик насмерть. Снаружи это выглядело
+# как «звук не передаётся», а в журнале не было ни одной строки.
+import threading as _threading  # noqa: E402
+_first_dir = _tp()
+_first_streams = AudioStreams(_first_dir)
+_first_out = {}
+
+
+def _first_chunk():
+    try:
+        _first_out["answer"] = _first_streams.append("hhhhhhhhhhhhhhhh", b"\x05\x06" * 5000, 0)
+    except Exception as exc:  # pragma: no cover
+        _first_out["answer"] = type(exc).__name__ + ": " + str(exc)
+
+
+_first_thread = _threading.Thread(target=_first_chunk, daemon=True)
+_first_thread.start()
+_first_thread.join(10)
+check("stream_first_chunk_no_deadlock", _first_out.get("answer", {}).get("received") == 10000,
+      _first_out or "обработчик не ответил за 10 с")
+
+# Огромная дыра (телефон пропал на час и вернулся с куском далеко впереди): звук после
+# неё обязан попасть в файл. Раньше кусок писался «левее конца» файла, размер не рос, и в
+# записи не оставалось ничего — при живом телефоне и целом файле на нём.
+_far_dir = _tp()
+_far = AudioStreams(_far_dir)
+_h("POST", "/api/v1/sessions/ffffffffffffffff/audio/start", {}, streams=_far)
+_far_first = _h("POST", "/api/v1/sessions/ffffffffffffffff/audio/append",
+                {"pcm_base64": _b64.b64encode(b"\x01\x02" * 8000).decode(), "offset": 0}, streams=_far)
+_far_hole = 16_000 * 2 * 3600   # час разговора не дошёл
+_far_chunk = b"\x07\x08" * 8000  # полсекунды речи после дыры
+_far_after = _h("POST", "/api/v1/sessions/ffffffffffffffff/audio/append",
+                {"pcm_base64": _b64.b64encode(_far_chunk).decode(), "offset": _far_hole}, streams=_far)
+check("stream_far_gap_reported", _far_after.status == 200 and _far_after.body.get("gaps") == 1,
+      _far_after.body)
+# Пропало ровно то, чего не было в файле: дыра минус уже принятый кусок в её начале.
+check("stream_far_gap_bytes_counted", _far_after.body.get("gap_bytes") == _far_hole - 16000, _far_after.body)
+_far_file = Path(_far_dir) / "ffffffffffffffff.wav"
+_far_bytes = _far_file.read_bytes() if _far_file.exists() else b""
+check("stream_far_gap_keeps_file_size", len(_far_bytes) >= HEADER_SIZE + _far_hole + len(_far_chunk),
+      len(_far_bytes))
+check("stream_far_gap_keeps_audio", _far_bytes[HEADER_SIZE + _far_hole:][:len(_far_chunk)] == _far_chunk
+      if len(_far_bytes) >= HEADER_SIZE + _far_hole + len(_far_chunk) else False, len(_far_bytes))
+check("stream_far_gap_answered_received", _far_after.body.get("received") == _far_hole + len(_far_chunk),
+      _far_after.body)
+
+# Кусок, начинающийся внутри уже принятого: пишется только недостающий хвост, и он лежит
+# ровно на своём времени — реплики после перекрытия не должны съезжать.
+_ov_dir = _tp()
+_ov = AudioStreams(_ov_dir)
+_ov.start("gggggggggggggggg")
+_ov.append("gggggggggggggggg", b"\x01\x02" * 2000, 0)
+_ov_mid = _ov.append("gggggggggggggggg", b"\x03\x04" * 2000, 2000)
+check("stream_overlap_keeps_received", _ov_mid.get("received") == 6000, _ov_mid)
+check("stream_overlap_writes_tail_only", _ov_mid.get("written") == 2000, _ov_mid)
+# Звук лёг по своему смещению: присланный первым кусок не переписан байтами второго.
+_ov_bytes = (Path(_ov_dir) / "gggggggggggggggg.wav").read_bytes()
+_ov_data = _ov_bytes[HEADER_SIZE:]
+check("stream_overlap_keeps_beginning",
+      len(_ov_data) == 6000 and _ov_data[:4000] == b"\x01\x02" * 2000
+      and _ov_data[4000:] == b"\x03\x04" * 1000,
+      (len(_ov_data), _ov_data[:8]))
 
 # Место на диске: когда места нет, кусок не теряется молча — приходит честный отказ.
 class _NoRoom(AudioStreams):

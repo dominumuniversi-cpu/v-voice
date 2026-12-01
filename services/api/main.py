@@ -34,7 +34,11 @@ from vvoice.providers.llm_send import make_call_llm
 from vvoice.storage import AudioStore
 from vvoice.vad import VadConfig, VadGate
 
-MAX_BODY_BYTES = 12 * 1024 * 1024  # запись приходит base64, запас на JSON-обёртку
+# Запись стенда приходит одним запросом в base64: это в 4/3 раза больше самого звука плюс обёртка.
+# Потолок 12 МиБ резал пятиминутную запись (12,2 МиБ) — браузер получал отказ без объяснения, и на
+# сервере оставался обрывок. Держим предел в 200 МиБ: это ~2,5 часа звука одним файлом с запасом,
+# а вложенный `audio_base64` всё равно проверяется своим пределом (MAX_AUDIO_BYTES в sessions.py).
+MAX_BODY_BYTES = 200 * 1024 * 1024
 
 
 class _SilentStream:
@@ -282,13 +286,26 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def _read_body(self) -> str:
-        """Тело запроса строкой. Длина берётся из заголовка: потоковое чтение до конца здесь не нужно."""
+        """Тело запроса строкой. Длина берётся из заголовка: потоковое чтение до конца здесь не нужно.
+
+        Читаем, пока не набрали заявленную длину: одна `read(length)` возвращает меньше, если часть
+        тела ещё в пути (длинный запрос через nginx приходит разными кусками). Тогда JSON обрывался
+        посередине, и сервер отвечал «плохой JSON» на исправный запрос.
+        """
         length = int(self.headers.get('Content-Length') or 0)
         if length <= 0:
             return ''
         if length > MAX_BODY_BYTES:
             raise ValueError('too_large')
-        return self.rfile.read(length).decode('utf-8', errors='replace')
+        parts: list[bytes] = []
+        left = length
+        while left > 0:
+            piece = self.rfile.read(min(left, 262144))
+            if not piece:
+                break  # соединение закрылось раньше заявленной длины
+            parts.append(piece)
+            left -= len(piece)
+        return b''.join(parts).decode('utf-8', errors='replace')
 
     def _serve_page(self) -> bool:
         """Отдаёт веб-экран стенда на /voice/ и /voice.

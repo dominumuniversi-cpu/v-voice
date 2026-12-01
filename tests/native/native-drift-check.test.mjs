@@ -21,10 +21,13 @@ test('реальные исходники соответствуют контр�
   assert.deepEqual(checkPlatform(join(here, '..', '..'), contract, 'ios'), []);
 });
 
+// Проверка ищет обязательное сочетание "microphone|dataSync". Подделывать весь набор
+// обязательных символов здесь незачем: важно, что ПРОПАЖА типа микрофона у службы видна.
 test('манифест Android без типа microphone ловится', () => {
-  const src = read('apps/mobile/android/app/src/main/AndroidManifest.xml').replace('foregroundServiceType="microphone"', 'foregroundServiceType="dataSync"');
+  const src = read('apps/mobile/android/app/src/main/AndroidManifest.xml')
+    .replace('android:foregroundServiceType="microphone|dataSync"', 'android:foregroundServiceType="dataSync"');
   const problems = checkSource(contract, src, 'android');
-  assert.ok(problems.some((p) => String(p.missing).includes('foregroundServiceType="microphone"')), JSON.stringify(problems));
+  assert.ok(problems.some((p) => String(p.missing).includes('microphone|dataSync')), JSON.stringify(problems));
 });
 
 test('iOS без UIBackgroundModes ловится', () => {

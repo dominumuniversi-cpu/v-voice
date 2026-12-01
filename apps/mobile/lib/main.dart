@@ -377,6 +377,10 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
     _audioPath = path;
     // Служба записи дослала этот файл сама — второй раз те же байты на сервер не отправляем.
     if (widget.controller.acceptedByServer.isNotEmpty && _audioOffset == null) return true;
+    // Без адреса сервера и ключа гнать звук некуда: стартовать сессию наугад — это лишний запрос
+    // и ложное «сессия открыта». Такой же отказ, как «сервер не ответил», и наверх пойдёт
+    // честное «ещё не всё на сервере», а запись останется на телефоне.
+    if (!await api.hasConnection()) return false;
     final sessionId = _liveSessionId ??= await api.openSession();
     if (sessionId == null) return false;
     var offset = _audioOffset ??= await api.startRecordingAudio(sessionId);
@@ -393,6 +397,8 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
     }
     var size = await fileSizeOf(path);
     var closedByService = false;
+    // Сколько кусков подряд не прошло на этом проходе без объяснения от сервера.
+    var silentFailures = 0;
     // Заголовок WAV не звук: сервер принимает его, но длину записи считает по данным.
     while (offset < size) {
       final (chunk, next) = await readChunkFrom(path, offset, _audioChunkBytes);
@@ -400,7 +406,14 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
       // Куска не должно ждать следующего тика: при отставании на десятки мегабайт
       // один тик в секунду отправил бы 128 КБ в секунду — двадцать пять минут на час записи.
       final sentFrom = next - chunk.length;
-      final received = await api.appendRecordingAudio(sessionId, chunk, sentFrom);
+      var received = await api.appendRecordingAudio(sessionId, chunk, sentFrom);
+      if (received == null && !api.alreadyFinished) {
+        // Один повтор того же куска: чаще всего это моргнувшая сеть, а не отказ сервера.
+        // Без него тик тихо пропускал кусок, указатель уходил вперёд, и на сервере оставалась
+        // дыра — при часе разговора в итоге там оказывалось полторы минуты.
+        received = await api.appendRecordingAudio(sessionId, chunk, sentFrom) ??
+            await api.appendRecordingAudio(sessionId, chunk, sentFrom);
+      }
       if (received == null) {
         if (api.alreadyFinished) {
           // Сессию уже закрыли — скорее всего сама служба, дослав остаток в фоне.
@@ -408,13 +421,18 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
           closedByService = true;
           break;
         }
-        // Не дошло — оставляем указатель на месте и попробуем в следующий раз. Запись в файле
-        // цела, поэтому повторить можно сколько угодно раз. Но повторять внутри одного тика
-        // нельзя: одинаковый отказ (например, «кусок не годится») крутил бы один и тот же кусок.
-        if (mounted && api.lastAudioProblem.isNotEmpty) {
-          setState(() => widget.controller.liveWarning = api.lastAudioProblem);
+        // Сервер назвал причину (место кончилось, кусок не годится) — повторять внутри тика
+        // бессмысленно: одинаковый отказ крутил бы один и тот же кусок без конца.
+        if (api.lastAudioProblem.isNotEmpty) {
+          if (mounted) setState(() => widget.controller.liveWarning = api.lastAudioProblem);
+          return false;
         }
-        return false;
+        // Сеть моргнула без ответа. Указатель остаётся на куске, поэтому следующий проход
+        // повторит его, а не пропустит. Но проходов без единого успеха больше трёх подряд
+        // не продолжаем: связь пропала целиком, и крутить десятки мегабайт вхолостую незачем.
+        silentFailures += 1;
+        if (silentFailures >= 3) return false;
+        continue;
       }
       if (received < sentFrom + chunk.length) {
         // Сервер не принял хвост целиком — просим его байты на следующем заходе.
