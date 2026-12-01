@@ -38,7 +38,7 @@ class VoiceApp extends StatelessWidget {
         // Решение «доверять ли сертификату стенда» живёт там же, где адрес: одной строкой в памяти.
         trustStore: PrefsServerStore(key: 'server_trust_self_signed'),
         // Адрес и токен читаются до первого экрана: иначе настройки не действовали бы вовсе.
-        child: (_) => ListenScreen(controller: RecordingController(MethodChannelBridge())),
+        child: (_) => ListenScreen(controller: RecordingController(MethodChannelBridge())..bind()),
       ),
     );
   }

@@ -3,7 +3,7 @@ import 'dart:async';
 import 'audio_file.dart';
 
 /// Состояния записи. Единый словарь с Android/iOS: idle | recording | paused | stopped.
-enum RecordingState { idle, recording, paused, stopped, unavailable }
+enum RecordingState { idle, preparing, recording, paused, stopped, unavailable }
 
 /// Абстракция нативного моста записи.
 ///
@@ -271,6 +271,9 @@ class RecordingController {
     _sub ??= bridge.events.listen((event) {
       if (event['type'] == 'state') {
         state = _parse(event['value'] as String?);
+        // Служба подтвердила старт (или что-то иное) — ждать больше нечего.
+        _confirmTimer?.cancel();
+        _confirmTimer = null;
         _emit();
       } else if (event['type'] == 'error') {
         lastError = RecordingError.explain(event['code'] as String? ?? 'unknown');
@@ -355,18 +358,45 @@ class RecordingController {
   /// Возвращает ответ натива ("ok" | "denied" | …): экран объясняет отказ человеку,
   /// а не молчит. Раньше результат терялся здесь, и «нажал — ничего не произошло»
   /// было буквальным описанием поведения.
+  /// Страховка на случай, если служба не подтвердит старт.
+  Timer? _confirmTimer;
+
+  /// Сколько ждать подтверждения: служба поднимается за доли секунды,
+  /// пять секунд — заведомо больше, чтобы не рубить честный старт на медленном телефоне.
+  static const int confirmTimeoutMs = 5000;
+
   Future<String> start() async {
     if (state == RecordingState.recording) return 'ok';
     lastError = '';
+    // «Готовлюсь» ставим ДО вызова натива: служба может подтвердить старт раньше,
+    // чем вернётся ответ, и поздняя установка перетёрла бы уже пришедшее "recording".
+    state = RecordingState.preparing;
+    _awaitServiceConfirmation();
+    _emit();
     final result = await bridge.start();
     if (result == 'ok') {
-      state = RecordingState.recording;
+      // "ok" значит «служба запущена», а не «микрофон открыт»: настоящий старт подтверждает
+      // служба событием "recording". Если оно уже пришло — состояние уже recording.
     } else {
       state = RecordingState.idle;
       lastError = RecordingError.explain(result);
     }
     _emit();
     return result;
+  }
+
+  /// Ждёт подтверждения от службы: без него кнопка не должна показывать «пишу».
+  ///
+  /// Если событие не пришло за [confirmTimeoutMs], экран возвращает кнопку и объясняет:
+  /// зависшее «Готовлю…» хуже честного «не получилось».
+  void _awaitServiceConfirmation() {
+    _confirmTimer?.cancel();
+    _confirmTimer = Timer(const Duration(milliseconds: confirmTimeoutMs), () {
+      if (state != RecordingState.preparing) return;
+      state = RecordingState.idle;
+      lastError = 'Запись не подтвердилась: служба не сообщила о старте. Попробуйте ещё раз.';
+      _emit();
+    });
   }
 
   /// Пауза. Состояние меняется только после ответа натива: показать «на паузе», когда запись
