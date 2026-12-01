@@ -148,6 +148,19 @@ jobs:
             sleep 30
           done
           exit 1
+      # Версия в файле — не формальность. 01.12.2026 APK собирался с versionCode='2'
+      # при pubspec 0.2.1+3: local.properties в android/ держал старую версию, и файл
+      # ничем не отличался от прежнего. Владелец ставил его и не видел изменений.
+      - name: проверить версию в apk
+        working-directory: apps/mobile
+        run: |
+          want=$(sed -n 's/^version: \(.*\)+.*/\1/p' pubspec.yaml)
+          want_code=$(sed -n 's/^version: .*+\(.*\)/\1/p' pubspec.yaml)
+          got=$(aapt2 dump badging build/app/outputs/flutter-apk/app-release.apk | head -1)
+          echo "в pubspec: $want ($want_code)"
+          echo "в apk: $got"
+          echo "$got" | grep -q "versionCode='$want_code'" || { echo "::error::versionCode в APK не совпадает с pubspec.yaml"; exit 1; }
+          echo "$got" | grep -q "versionName='$want'" || { echo "::error::versionName в APK не совпадает с pubspec.yaml"; exit 1; }
       - name: upload apk
         uses: actions/upload-artifact@v4
         with:
