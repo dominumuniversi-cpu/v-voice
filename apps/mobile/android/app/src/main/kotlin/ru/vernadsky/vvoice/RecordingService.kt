@@ -284,9 +284,12 @@ class RecordingService : Service() {
     }
 
     private fun startRecording() {
+        // Выход из уже идущей записи ДО фокуса и блокировки: иначе повторный старт
+        // забирал аудиофокус у работающего экземпляра, тот терял микрофон,
+        // и следующий запуск получал «микрофон занят» от собственного же приложения.
+        if (running) return
         acquireWakeLock()
         requestAudioFocus()
-        if (running) return
         val minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         // Источник звука пробуем по очереди: VOICE_RECOGNITION на части прошивок Samsung
         // (S10/S20, Android 12) роняет процесс нативным исключением ещё до возврата

@@ -629,6 +629,7 @@ class _ListenScreenState extends State<ListenScreen> {
     // Метка перед нативным стартом: по журналу видно, дошло ли нажатие до нашей стороны.
     await widget.controller.noteStep('экран: передаю старт записи');
     final outcome = await widget.controller.start();
+    await widget.controller.noteStep('экран: натив ответил: ' + outcome);
     // Ответ старта раньше выбрасывался: при отказе человек видел «ничего не произошло».
     if (outcome != 'ok' && mounted) _reportStartProblem(outcome);
   }
