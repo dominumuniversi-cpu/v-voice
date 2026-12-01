@@ -1,8 +1,11 @@
 package ru.vernadsky.vvoice
 
 import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.annotation.NonNull
 import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 
@@ -34,17 +37,48 @@ class MainActivity : FlutterActivity() {
         RecordingChannel(this, flutterEngine.dartExecutor.binaryMessenger)
         RecordingChannel.attach(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         CrashLog.step(applicationContext, "канал записи зарегистрирован")
-        ActivityCompat.requestPermissions(
-            this,
-            arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS),
-            REQ_PERMISSIONS
-        )
-        CrashLog.step(applicationContext, "запрошены разрешения")
+        // Запрос не здесь: в configureFlutterEngine активность ещё не видима, и Android 13+
+        // может молча отбросить запрос. Просим в onResume (см. askPermissions).
+        CrashLog.step(applicationContext, "канал записи готов, разрешения спросим в onResume")
     }
 
     override fun onResume() {
         super.onResume()
         CrashLog.step(applicationContext, "MainActivity.onResume")
+        askPermissions()
+    }
+
+    /// Просит микрофон и уведомления, когда экран уже виден.
+    ///
+    /// Почему не в configureFlutterEngine: там активность ещё не показана, и часть прошивок
+    /// отбрасывает запрос молча. Человек нажимает «Слушаю» — а разрешения нет, и непонятно почему.
+    /// Запрос повторяется при возвращении в приложение: отказ не должен закрывать дорогу навсегда.
+    private fun askPermissions() {
+        val missing = ArrayList<String>()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) missing.add(Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) missing.add(Manifest.permission.POST_NOTIFICATIONS)
+        if (missing.isEmpty()) return
+        CrashLog.step(applicationContext, "спрашиваем разрешения: " + missing.joinToString(","))
+        ActivityCompat.requestPermissions(this, missing.toTypedArray(), REQ_PERMISSIONS)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQ_PERMISSIONS) return
+        // Пишем результат в журнал: без этого отказ выглядит как «микрофон не включился сам».
+        for (i in permissions.indices) {
+            val granted = i < grantResults.size && grantResults[i] == PackageManager.PERMISSION_GRANTED
+            CrashLog.step(applicationContext, "разрешение " + permissions[i] + ": " + if (granted) "да" else "нет")
+        }
     }
 
     companion object { private const val REQ_PERMISSIONS = 1001 }

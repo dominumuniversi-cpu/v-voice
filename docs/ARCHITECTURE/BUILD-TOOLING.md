@@ -418,3 +418,36 @@ flutter create --platforms=ios /tmp/out/refapp && diff -u <(grep -A6 buildPhases
 Отчёт: `apps/mobile/build/app/test-results/testReleaseUnitTest/TEST-*.xml`. Смотреть надо
 на `timestamp` в отчёте: старое время значит, что Gradle не перезапускал тесты
 (сработал up-to-date), и «зелёный» результат относится к прошлому прогону.
+
+## Разрешения Android: момент запроса решает больше, чем список
+
+Найдено 01.12.2026 при разборе вылета на Samsung S10+.
+
+```kotlin
+// ПЛОХО: configureFlutterEngine — активность ещё не видна
+override fun configureFlutterEngine(engine: FlutterEngine) {
+    ActivityCompat.requestPermissions(this, arrayOf(RECORD_AUDIO, POST_NOTIFICATIONS), 1001)
+}
+
+// ХОРОШО: экран уже нарисован, человек видит диалог
+override fun onResume() {
+    super.onResume()
+    if (недостающие.isNotEmpty()) ActivityCompat.requestPermissions(this, недостающие, 1001)
+}
+```
+
+Android 13+ может отбросить запрос из невидимой активности молча: диалог не появляется,
+разрешения нет, приложение выглядит так, будто микрофон «просто не работает». Симптом в
+глазах владельца — «выбрасывает из приложения при нажатии „Слушаю“».
+
+Правила:
+- просить в `onResume`, а не в `onCreate`/`configureFlutterEngine`;
+- просить **только недостающее** — повторный запрос уже выданного выглядит как ошибка;
+- писать результат в журнал (`onRequestPermissionsResult`): без строки в журнале отказ
+  неотличим от сбоя службы записи, и разбор превращается в угадывание.
+
+## Время сборки APK зависит от соседей по Docker
+
+`flutter build apk --release` на общем томе `vvoice-gradle-cache`: 3–5 минут, если демон
+свободен, и 20–40 минут, если рядом другой контейнер с Gradle (например `zen_margulis`)
+держит блокировку кэша. Для срочных сборок — отдельный том кэша, чтобы не зависеть от соседей.
