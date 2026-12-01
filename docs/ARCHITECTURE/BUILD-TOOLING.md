@@ -174,3 +174,30 @@ docker run --rm --name vvoice-gradle \
 | `Local variable 'x' can't be referenced before it is declared` | объявление после использования | перенести `final` выше |
 
 Все четыре проверки-скрипта эти ошибки **не видят** — их видит только настоящий компилятор.
+
+## Схема базовой конфигурации iOS (цена ошибки — четыре прогона)
+
+Правильная схема, к которой мы пришли 01.12.2026:
+
+```
+Runner.xcconfig                 ← baseConfigurationReference у Debug/Release/Profile
+  ├─ #include "Debug.xcconfig"     тише: нужный профиль; внут��и — подключение подов
+  └─ #include "Generated.xcconfig" FLUTTER_ROOT, FLUTTER_APPLICATION_PATH, цели сборки
+        Debug.xcconfig
+          ├─ #include? "Pods/Target Support Files/Pods-Runner/Pods-Runner.debug.xcconfig"
+          └─ #include "Generated.xcconfig"
+```
+
+Две ловушки, каждая даёт одинаковый внешний симптом `'Flutter/Flutter.h' file not found`:
+
+| Ловушка | Как выглядит | Как проверить |
+|---|---|---|
+| подключение подов лежит в файле, который **не** база | предупреждения CocoaPods нет, ошибка есть | `baseConfigurationReference` в `project.pbxproj` должен указывать на `Runner.xcconfig` |
+| CocoaPods не применяется из-за своей базовой настройки | `[!] did not set the base configuration` в выводе `pod install` | читать секцию `[!]` как ошибку |
+
+Симптом «модуль Flutter не найден» **никогда** не означает, что Flutter не скачан: он означает, что
+пути к `Flutter.framework` не попали в конфигурацию сборки. Проверять в этом порядке:
+база → `#include` в базе → `[!]` в `pod install` → и только потом искать проблемы в Swift.
+
+Проверка без Mac: `node tests/native/ios-project-check.mjs` — она знает обе ловушки и падает,
+если подключение подов недостижимо из базовой конфигурации.
