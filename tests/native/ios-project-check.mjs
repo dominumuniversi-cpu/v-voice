@@ -63,6 +63,8 @@ for (const [name, marker] of [
     if (!/\.(xcconfig|plist|swift|m|h|storyboard|pbxproj)$/.test(file)) continue;
     const fromIos = nodePath.join(iosDir, file);
     const fromRunner = nodePath.join(iosDir, 'Runner', file);
+    // Путь вида ../Flutter/... отсчитывается от каталога группы, поэтому проверяем
+    // и вариант «от ios/Runner», и вариант «от ios».
     if (!fs.existsSync(fromIos) && !fs.existsSync(fromRunner)) {
       problems.push('файл из проекта не найден: ' + file);
     }
