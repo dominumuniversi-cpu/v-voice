@@ -27,6 +27,10 @@ class FakeBridge implements RecordingBridge {
   @override
   Future<String?> appVersion() async => '0.2.0 (2)';
 
+  /// Журнал шагов: в тестах пусто, но контракт соблюдён.
+  @override
+  Future<String?> readSteps() async => '';
+
   /// Отчёт о сбое: в тестах ничего не сохраняем, но контракт соблюдаем.
   @override
   Future<String?> saveReport() async => '/tmp/report.txt';

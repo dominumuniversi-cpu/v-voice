@@ -303,26 +303,33 @@ if('serviceWorker' in navigator){
   const standalone=window.matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
   // Уже открыто как приложение — подсказку не показываем никогда.
   if(standalone)return;
-  let deferred=null;
+  if(localStorage.getItem('vvoice.installHintHidden'))return;
+  const isIOS=/iphone|ipad|ipod/i.test(navigator.userAgent);
+  // Строка ставится ПОД кнопку записи: главное действие не должно уезжать вниз из-за совета.
   const box=document.createElement('div');
   box.id='install-hint';
-  box.style.cssText='display:none;margin:0 0 12px;padding:12px 14px;border-radius:14px;background:#fff;'+
-    'border:1px solid var(--line);font-size:14px;line-height:1.45';
-  const isIOS=/iphone|ipad|ipod/i.test(navigator.userAgent);
+  box.style.cssText='margin-top:10px;padding:8px 12px;border-radius:12px;background:#fff;'+
+    'border:1px solid var(--line);font-size:13px;line-height:1.35;display:flex;gap:8px;align-items:center';
   const text=isIOS
-    ? 'Чтобы приложение было под рукой: в Safari нажмите <b>Поделиться</b> (квадрат со стрелкой вверх) → <b>На экран «Домой»</b>. Откроется без адресной строки.'
-    : 'Поставьте приложение на телефон: меню браузера → <b>Установить приложение</b> (или «Добавить на главный экран»).';
-  box.innerHTML=text+' <button class="ghost" style="padding:6px 12px;font-size:13px;margin-left:8px">Скрыть</button>';
-  const main=document.querySelector('main');
-  if(main)main.insertBefore(box,main.firstChild);
-  // Показываем один раз: навязчивая подсказка мешает записывать.
-  if(!localStorage.getItem('vvoice.installHintHidden'))box.style.display='block';
-  box.querySelector('button').onclick=()=>{box.style.display='none';localStorage.setItem('vvoice.installHintHidden','1')};
+    ? 'На телефон: <b>Поделиться</b> → <b>На экран «Домой»</b>'
+    : 'На телефон: меню браузера → <b>Установить</b>';
+  box.innerHTML='<span id="install-hint-text" style="flex:1">'+text+'</span>'+
+    '<button class="ghost" id="install-hint-hide" style="padding:4px 10px;font-size:12px">Скрыть</button>';
+  const anchor=document.querySelector('#start');
+  const host=anchor&&anchor.closest('.card')?anchor.closest('.card'):document.querySelector('main');
+  if(host)host.appendChild(box);
+  const hide=()=>{box.remove();localStorage.setItem('vvoice.installHintHidden','1')};
+  box.querySelector('#install-hint-hide').onclick=hide;
   // Android: свой путь установки через браузерное событие.
-  window.addEventListener('beforeinstallprompt',(e)=>{e.preventDefault();deferred=e;
-    const b=document.createElement('button');b.textContent='Установить';b.style.marginLeft='8px';b.onclick=async()=>{
-      if(deferred){deferred.prompt();deferred=null;box.style.display='none'}
-    };box.appendChild(b);});
+  window.addEventListener('beforeinstallprompt',(e)=>{e.preventDefault();
+    const slot=box.querySelector('#install-hint-text');
+    if(!slot)return;
+    slot.innerHTML='Поставьте приложение на телефон: ';
+    const b=document.createElement('button');b.textContent='Установить';
+    b.style.cssText='padding:4px 10px;font-size:12px;margin-left:6px';
+    b.onclick=async()=>{e.prompt();hide()};
+    slot.appendChild(b);
+  });
 })();
 
 $('#start').onclick=start;$('#pause').onclick=togglePause;$('#stop').onclick=stop;$('#analyze').onclick=analyze;

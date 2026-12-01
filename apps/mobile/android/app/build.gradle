@@ -45,3 +45,9 @@ android {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    // Тесты логики, которую нельзя проверить на телефоне: журнал шагов пишется
+    // на диск до первого кадра, и ошибка в нём стоит человеку целой диагностики.
+    testImplementation "org.jetbrains.kotlin:kotlin-test"
+}

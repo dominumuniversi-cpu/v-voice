@@ -54,6 +54,8 @@ class RecordingChannel(private val context: Context, messenger: BinaryMessenger)
                 // Номер версии и дата сборки прямо из пакета: человек должен видеть,
                 // какая версия у него стоит, не заходя в настройки телефона.
                 "appVersion" -> result.success(AppInfo.version(context))
+                // Журнал шагов текстом: человек отдаёт его без поиска файла в проводнике.
+                "readSteps" -> result.success(CrashLog.read(context))
                 // Сессия, куда служба записи уже дослала звук целиком (пусто — ещё нет).
                 "acceptedSession" -> result.success(RecordingLink.acceptedSession)
                 // Догон звука: экран просит службу дослать накопленное (она живёт и в фоне).

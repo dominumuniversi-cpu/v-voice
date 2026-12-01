@@ -44,6 +44,9 @@ final class RecordingChannel: NSObject {
             // поэтому отдаём файл шагов — те же данные, что Android пишет в logcat.
             case "saveReport":
                 result(RecordingChannel.saveReport())
+            // Журнал шагов на iOS: паритет с Android, иначе экран на айфоне соврёт "пусто".
+            case "readSteps":
+                result(RecordingChannel.reportText())
             default:
                 // Ровно как на Android (RecordingChannel.kt): неизвестный метод — FlutterMethodNotImplemented.
                 result(FlutterMethodNotImplemented)
@@ -82,6 +85,12 @@ final class RecordingChannel: NSObject {
         } catch {
             return nil
         }
+    }
+
+    /// Текст отчёта — то же, что saveReport() пишет в файл, но строкой.
+    static func reportText() -> String {
+        "v-voice report\nversion: " + appVersion() + "\nstate: " + state +
+            "\ntime: " + ISO8601DateFormatter().string(from: Date()) + "\n"
     }
 
     // MARK: - Мост наружу (общий для iOS и Android по имени канала)

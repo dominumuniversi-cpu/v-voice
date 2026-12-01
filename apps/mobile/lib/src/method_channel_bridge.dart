@@ -70,6 +70,11 @@ class MethodChannelBridge implements RecordingBridge {
     return _method.invokeMethod<String>('appVersion');
   }
 
+  /// Журнал шагов записи текстом: его показывает экран, чтобы человек прислал его.
+  Future<String?> readSteps() async {
+    return _method.invokeMethod<String>('readSteps');
+  }
+
   Future<String?> saveReport() async {
     return _method.invokeMethod<String>('saveReport');
   }

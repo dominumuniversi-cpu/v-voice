@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'api_client.dart';
 import 'consent_model.dart';
@@ -159,6 +160,37 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final version = await widget.recorder?.appVersion();
     if (!mounted || version == null) return;
     setState(() { appVersionText = version; });
+  }
+
+  /// Показывает журнал шагов текстом в отдельном окне.
+  ///
+  /// Зачем окно, а не файл: человеку нужно прислать текст, а не искать путь.
+  /// Копирование — кнопкой, чтобы не выделять мышью на телефоне.
+  Future<void> _showSteps() async {
+    final steps = await widget.recorder?.readSteps();
+    if (!mounted) return;
+    final text = (steps == null || steps.trim().isEmpty)
+        ? 'Журнал пуст: приложение не успело записать ни одного шага.'
+        : steps;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Журнал шагов'),
+        content: SingleChildScrollView(
+          child: SelectableText(text, style: const TextStyle(fontSize: 12)),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: text));
+              Navigator.of(ctx).pop();
+            },
+            child: const Text('Скопировать'),
+          ),
+          TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Закрыть')),
+        ],
+      ),
+    );
   }
 
   /// Сохраняет журнал сбоев в файл и показывает, куда он лёг.
@@ -394,9 +426,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
           // так, что не успевает сказать причину само.
           const Text('Если что-то падает', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
           const SizedBox(height: 6),
-          OutlinedButton(
-            onPressed: () { _saveReport(); },
-            child: const Text('Сохранить отчёт для разработчика'),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton(
+                onPressed: () { _saveReport(); },
+                child: const Text('Сохранить отчёт для разработчика'),
+              ),
+              // Журнал текстом: не надо искать файл в проводнике — открывается прямо здесь.
+              OutlinedButton(
+                onPressed: () { _showSteps(); },
+                child: const Text('Показать журнал шагов'),
+              ),
+            ],
           ),
           if (reportNote != null)
             Padding(

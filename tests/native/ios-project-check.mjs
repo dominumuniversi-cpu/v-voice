@@ -282,6 +282,22 @@ try {
   // Урезанная копия без одной из платформ — не повод считать проект сломанным.
 }
 
+// 14. Упаковка ios-архива: ditto запускается из каталога, где реально лежит Runner.app.
+// Однажды рабочий каталог был build/ios, а .app собирается в build/ios/iphoneos —
+// "ditto: Cannot get the real path for source 'Runner.app'" (прогон 46674095220) убил
+// задание уже ПОСЛЕ успешной сборки.
+try {
+  const ci = fs.readFileSync('.github/workflows/ci.yml', 'utf8');
+  if (ci.includes('ditto ')) {
+    const pack = ci.slice(ci.indexOf('- name: pack ios build'), ci.indexOf('- name: upload ios build'));
+    if (!pack.includes('working-directory: apps/mobile/build/ios/iphoneos')) {
+      problems.push('шаг упаковки ios: рабочий каталог должен быть build/ios/iphoneos, иначе ditto не найдёт Runner.app');
+    }
+  }
+} catch {
+  // Нет CI-файла — не повод считать проект сломанным.
+}
+
 if (problems.length) {
   console.error('❌ проект Xcode сломан:');
   for (const p of problems) console.error('  ' + p);
