@@ -622,6 +622,8 @@ class _ListenScreenState extends State<ListenScreen> {
     await _noteBatteryRestricted();
     if (!mounted) return;
     _forgetAudioStream();
+    // Метка перед нативным стартом: по журналу видно, дошло ли нажатие до нашей стороны.
+    await widget.controller.noteStep('экран: передаю старт записи');
     await widget.controller.start();
   }
 
