@@ -147,6 +147,9 @@ try {
 // Clang не разрешает модуль Flutter и сборка падает на 'Flutter/Flutter.h'.
 // Первые две строки шаблон содержит, третьей нет; проверка ловит обе ошибки.
 try {
+  if (!fs.existsSync('apps/mobile/ios/Podfile')) {
+    problems.push('нет apps/mobile/ios/Podfile: без него flutter build ios не соберёт проект');
+  }
   const podfile = fs.readFileSync('apps/mobile/ios/Podfile', 'utf8');
   const code = podfile.split('\n').filter((l) => !l.trim().startsWith('#')).join('\n');
   if (!code.includes('use_frameworks!')) {
@@ -154,6 +157,23 @@ try {
   }
   if (!code.includes('use_modular_headers!')) {
     problems.push('Podfile без use_modular_headers!: модуль Flutter не разрешится');
+  }
+} catch {
+  // Урезанная копия без ios/ — не повод считать проект сломанным.
+}
+
+// 8. Bridging header обязан быть пустым от тяжёлых импортов.
+// Xcode собирает из него предкомпилированный заголовок (PCH) раньше, чем применяются
+// модульные карты CocoaPods, поэтому '#import "GeneratedPluginRegistrant.h"' (а он тянет
+// <Flutter/Flutter.h>) роняет сборку: "failed to emit precompiled header".
+// Регистрация плагинов живёт в AppDelegate.swift (import Flutter). Проверено 01.12.2026.
+try {
+  const header = fs.readFileSync('apps/mobile/ios/Runner/Runner-Bridging-Header.h', 'utf8');
+  const code = header.split('\n').filter((l) => !l.trim().startsWith('//')).join('\n');
+  for (const forbidden of ['GeneratedPluginRegistrant', 'Flutter/Flutter.h', 'Flutter.h']) {
+    if (code.includes(forbidden)) {
+      problems.push('bridging header подключает ' + forbidden + ': PCH не соберётся (модуль Flutter не виден)');
+    }
   }
 } catch {
   // Урезанная копия без ios/ — не повод считать проект сломанным.
