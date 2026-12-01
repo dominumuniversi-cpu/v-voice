@@ -94,32 +94,27 @@ try {
   // Workflow может отсутствовать (например, в копии без .github) — это не повод считать проект сломанным.
 }
 
-// 5. Подключение CocoaPods обязано быть достижимо из базовой конфигурации Runner.
-// У проекта своя базовая конфигурация, и CocoaPods её не перезаписывает — молча.
-// Правильная схема: база = Runner.xcconfig, он подключает Debug/Release.xcconfig
-// (или напрямую Pods-Runner.*.xcconfig), а те — Generated.xcconfig с путями к SDK.
+// 5. Базовая конфигурация — как в эталонном проекте Flutter 3.24.5:
+// цели Debug/Release указывают на Flutter/Debug.xcconfig и Flutter/Release.xcconfig,
+// а подключение подов в них вписывает сам CocoaPods при pod install.
+// Если подсунуть ему свои #include, он решает, что конфигурация чужая, и молчит
+// о подключении — Xcode падает на 'Flutter/Flutter.h' (проверено на macOS 01.12.2026).
 try {
   const iosDir = 'apps/mobile/ios/';
   const pbx = fs.readFileSync(iosDir + 'Runner.xcodeproj/project.pbxproj', 'utf8');
-  const runnerCfg = fs.readFileSync(iosDir + 'Flutter/Runner.xcconfig', 'utf8');
-  const baseIsRunner = /baseConfigurationReference = [0-9A-F]{24} \/\* Runner\.xcconfig \*\//.test(pbx);
-  if (baseIsRunner) {
-    // База — Runner.xcconfig: он обязан дотянуться до подключения подов через Debug/Release.
-    const reachesPods =
-      runnerCfg.includes('#include "Debug.xcconfig"') ||
-      runnerCfg.includes('#include "Release.xcconfig"') ||
-      runnerCfg.includes('Pods-Runner.debug.xcconfig') ||
-      runnerCfg.includes('Pods-Runner.release.xcconfig');
-    if (!reachesPods) {
-      problems.push('Runner.xcconfig — база цели, но не подключает Debug/Release с CocoaPods: модуль Flutter не найдётся');
-    }
-  } else {
-    // База — сразу Debug/Release: тогда подключение подов должно быть в них.
-    for (const cfg of ['Debug', 'Release']) {
-      const body = fs.readFileSync(iosDir + 'Flutter/' + cfg + '.xcconfig', 'utf8');
-      if (!/(Flutter|Pods-Runner)[/]/.test(body)) {
-        problems.push(cfg + '.xcconfig не подключает CocoaPods: модуль Flutter не найдётся');
-      }
+  const bases = [...pbx.matchAll(/baseConfigurationReference = [0-9A-F]{24} \/\* (\w+\.xcconfig) \*\//g)].map((m) => m[1]);
+  const wrong = bases.filter((name) => name !== 'Debug.xcconfig' && name !== 'Release.xcconfig');
+  if (wrong.length) {
+    problems.push('базовая конфигурация не Debug/Release, а ' + [...new Set(wrong)].join(', ') +
+        ': CocoaPods не впишет подключение подов');
+  }
+  for (const cfg of ['Debug', 'Release']) {
+    const body = fs.readFileSync(iosDir + 'Flutter/' + cfg + '.xcconfig', 'utf8');
+    const lines = body.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('//'));
+    const extra = lines.filter((l) => !l.includes('Generated.xcconfig'));
+    if (extra.length) {
+      problems.push(cfg + '.xcconfig содержит свои включения (' + extra[0].slice(0, 40) +
+          '): CocoaPods считает конфигурацию чужой и не подключает поды');
     }
   }
 } catch {

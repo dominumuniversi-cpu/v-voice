@@ -175,29 +175,32 @@ docker run --rm --name vvoice-gradle \
 
 Все четыре проверки-скрипта эти ошибки **не видят** — их видит только настоящий компилятор.
 
-## Схема базовой конфигурации iOS (цена ошибки — четыре прогона)
+## Схема базовой конфигурации iOS (проверено по эталону Flutter 3.24.5)
 
-Правильная схема, к которой мы пришли 01.12.2026:
+Правило добыто сравнением с чистым проектом `flutter create --platforms=ios`:
+**не мешать CocoaPods делать его работу**. Подключение подов вписывает он сам.
 
-```
-Runner.xcconfig                 ← baseConfigurationReference у Debug/Release/Profile
-  ├─ #include "Debug.xcconfig"     тише: нужный профиль; внут��и — подключение подов
-  └─ #include "Generated.xcconfig" FLUTTER_ROOT, FLUTTER_APPLICATION_PATH, цели сборки
-        Debug.xcconfig
-          ├─ #include? "Pods/Target Support Files/Pods-Runner/Pods-Runner.debug.xcconfig"
-          └─ #include "Generated.xcconfig"
-```
-
-Две ловушки, каждая даёт одинаковый внешний симптом `'Flutter/Flutter.h' file not found`:
-
-| Ловушка | Как выглядит | Как проверить |
+| Файл | Что должно быть | Чего быть не должно |
 |---|---|---|
-| подключение подов лежит в файле, который **не** база | предупреждения CocoaPods нет, ошибка есть | `baseConfigurationReference` в `project.pbxproj` должен указывать на `Runner.xcconfig` |
-| CocoaPods не применяется из-за своей базовой настройки | `[!] did not set the base configuration` в выводе `pod install` | читать секцию `[!]` как ошибку |
+| `Flutter/Debug.xcconfig` | только `#include "Generated.xcconfig"` | своих `#include` подов |
+| `Flutter/Release.xcconfig` | то же | того же |
+| `Flutter/Runner.xcconfig` | файла нет вовсе | любого варианта |
+| База целей Runner | `Debug.xcconfig` / `Release.xcconfig` | `Runner.xcconfig` и прочего |
 
-Симптом «модуль Flutter не найден» **никогда** не означает, что Flutter не скачан: он означает, что
-пути к `Flutter.framework` не попали в конфигурацию сборки. Проверять в этом порядке:
-база → `#include` в базе → `[!]` в `pod install` → и только потом искать проблемы в Swift.
+Симптом один и тот же при любых отклонениях: `'Flutter/Flutter.h' file not found` и
+`Unable to resolve module dependency: 'Flutter'`. Предупреждение CocoaPods
+`[!] did not set the base configuration` — это **причина**, а не мелочь: он не подключил поды.
 
-Проверка без Mac: `node tests/native/ios-project-check.mjs` — она знает обе ловушки и падает,
-если подключение подов недостижимо из базовой конфигурации.
+История ошибки (6 прогонов 01.12.2026): висячие UUID → пути xcconfig от `ios/` → пустая ссылка
+в группе → не хватало `../` для `Runner.xcconfig` → нет шага `pod install` в CI → свои `#include`
+в `Debug`/`Release`, из-за чего CocoaPods молчал. Каждый пункт теперь проверяется
+`node tests/native/ios-project-check.mjs` без Mac.
+
+Быстрый способ проверить себя без CI:
+
+```powershell
+docker run --rm -v "${PWD}/.tmp/ref:/ref" vvoice-toolchain:flutter-android /bin/bash -lc \
+  "cd /ref && flutter create --platforms=ios refapp >/dev/null && cat refapp/ios/Flutter/Debug.xcconfig"
+```
+
+Эталон — это правда о том, как Flutter ожидает устроенный проект.
