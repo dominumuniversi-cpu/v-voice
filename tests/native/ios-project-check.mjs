@@ -179,6 +179,26 @@ try {
   // Урезанная копия без ios/ — не повод считать проект сломанным.
 }
 
+// 9. Фазы сборки вызывают только существующие режимы xcode_backend.sh.
+// В Flutter 3.24.5 (packages/flutter_tools/bin/xcode_backend.dart) допустимы:
+// build, prepare, thin, embed, embed_and_thin. Режима embed_frameworks НЕТ,
+// а без 'build' Dart не собирается и Swift падает на "No such module 'Flutter'".
+try {
+  const pbx = fs.readFileSync('apps/mobile/ios/Runner.xcodeproj/project.pbxproj', 'utf8');
+  const modes = [...pbx.matchAll(/xcode_backend\.sh\\" ([a-z_]+)/g)].map((m) => m[1]);
+  const known = ['build', 'prepare', 'thin', 'embed', 'embed_and_thin'];
+  for (const mode of modes) {
+    if (!known.includes(mode)) {
+      problems.push('фаза сборки вызывает xcode_backend.sh с несуществующим режимом: ' + mode);
+    }
+  }
+  if (!modes.includes('build')) {
+    problems.push('в проекте нет фазы xcode_backend.sh build: Flutter.framework не подготовится');
+  }
+} catch {
+  // Урезанная копия без ios/ — не повод считать проект сломанным.
+}
+
 if (problems.length) {
   console.error('❌ проект Xcode сломан:');
   for (const p of problems) console.error('  ' + p);
