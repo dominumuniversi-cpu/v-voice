@@ -179,6 +179,9 @@ class RecordingChannel(private val context: Context, messenger: BinaryMessenger)
     }
 
     private fun start(): String {
+        // Строка в журнале: без неё после вылета видно, что приложение запустилось и разрешения
+        // выданы, но не видно главного — дошло ли дело до запуска записи.
+        CrashLog.step(context, "старт записи, микрофон разрешён: " + RecordingPermissions.hasMicrophone(context))
         if (!RecordingPermissions.hasMicrophone(context)) return "denied"
         val intent = Intent(context, RecordingService::class.java)
         return try {

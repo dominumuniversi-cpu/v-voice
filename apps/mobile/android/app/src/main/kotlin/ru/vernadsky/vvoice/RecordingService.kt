@@ -154,6 +154,7 @@ class RecordingService : Service() {
             // Экран просит дослать звук: догон уже идёт вместе с записью, будить его незачем.
             ACTION_SYNC -> return START_STICKY
         }
+        CrashLog.step(this, "служба: команда старта")
         startForegroundWithNotification()
         startRecording()
         // Догон поднимаем вместе с записью: он идёт, пока служба жива, и не зависит от экрана.
@@ -527,6 +528,7 @@ class RecordingService : Service() {
         // Службу гасим только тогда, когда это ТОТ ЖЕ вызов, а не «Стоп» из прошлой сессии:
         // страховка от «startForegroundService без startForeground в 5 секунд».
         val stopId = if (stopTicket == 0) lastStartId else null
+        CrashLog.step(this, "служба: остановка, микрофон отпускаем")
         val wasRunning = running
         running = false
         isRunning = false
