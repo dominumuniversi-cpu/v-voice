@@ -156,7 +156,10 @@ jobs:
         run: |
           want=$(sed -n 's/^version: \(.*\)+.*/\1/p' pubspec.yaml)
           want_code=$(sed -n 's/^version: .*+\(.*\)/\1/p' pubspec.yaml)
-          got=$(aapt2 dump badging build/app/outputs/flutter-apk/app-release.apk | head -1)
+          # aapt2 лежит в ANDROID_HOME/build-tools/<версия>/, а не в PATH раннера.
+          AAPT2=$(ls -d "$ANDROID_HOME"/build-tools/*/aapt2 2>/dev/null | sort -V | tail -1)
+          [ -x "$AAPT2" ] || { echo "::error::aapt2 не найден в $ANDROID_HOME/build-tools"; exit 1; }
+          got=$("$AAPT2" dump badging build/app/outputs/flutter-apk/app-release.apk | head -1)
           echo "в pubspec: $want ($want_code)"
           echo "в apk: $got"
           echo "$got" | grep -q "versionCode='$want_code'" || { echo "::error::versionCode в APK не совпадает с pubspec.yaml"; exit 1; }
