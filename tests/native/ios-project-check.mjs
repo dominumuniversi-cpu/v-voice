@@ -121,6 +121,27 @@ try {
   // Урезанная копия без ios/ — не повод считать проект сломанным.
 }
 
+// 6. Модули обязаны быть включены у цели Runner.
+// Без CLANG_ENABLE_MODULES Clang не разрешает модульные зависимости, и сборка падает
+// на 'Unable to resolve module dependency: Flutter' при верной конфигурации CocoaPods.
+// Эталон flutter create --platforms=ios это значение ставит; проверено на macOS 01.12.2026.
+try {
+  const pbx = fs.readFileSync('apps/mobile/ios/Runner.xcodeproj/project.pbxproj', 'utf8');
+  const runnerBlocks = [...pbx.matchAll(/buildSettings = \{([\s\S]*?)\n\t\t\t\};/g)]
+      .map((m) => m[1])
+      .filter((body) => body.includes('INFOPLIST_FILE = Runner/Info.plist;'));
+  if (runnerBlocks.length === 0) {
+    problems.push('не нашёл настройки цели Runner: INFOPLIST_FILE = Runner/Info.plist');
+  }
+  for (const body of runnerBlocks) {
+    if (!body.includes('CLANG_ENABLE_MODULES = YES;')) {
+      problems.push('у цели Runner нет CLANG_ENABLE_MODULES = YES: модуль Flutter не разрешится');
+    }
+  }
+} catch {
+  // Урезанная копия без ios/ — не повод считать проект сломанным.
+}
+
 if (problems.length) {
   console.error('❌ проект Xcode сломан:');
   for (const p of problems) console.error('  ' + p);
