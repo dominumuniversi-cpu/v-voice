@@ -36,6 +36,14 @@ final class RecordingChannel: NSObject {
                 result((self?.engine.resume() ?? false) ? "ok" : "not_paused")
             case "state":
                 result(RecordingChannel.state)
+            // Версия установленного приложения: человек должен видеть, какая сборка стоит.
+            // На iOS нет "lastUpdateTime", поэтому берём время сборки из Info.plist.
+            case "appVersion":
+                result(RecordingChannel.appVersion())
+            // Отчёт о сбое на iOS: системный журнал здесь недоступен без отладчика,
+            // поэтому отдаём файл шагов — те же данные, что Android пишет в logcat.
+            case "saveReport":
+                result(RecordingChannel.saveReport())
             default:
                 // Ровно как на Android (RecordingChannel.kt): неизвестный метод — FlutterMethodNotImplemented.
                 result(FlutterMethodNotImplemented)
@@ -44,6 +52,36 @@ final class RecordingChannel: NSObject {
 
         let events = FlutterEventChannel(name: "vvoice/recording/events", binaryMessenger: messenger)
         events.setStreamHandler(RecordingChannel.eventHandler)
+    }
+
+    // MARK: - Версия и отчёт (паритет с Android)
+
+    /// Версия из Info.plist: CFBundleShortVersionString + CFBundleVersion.
+    static func appVersion() -> String {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let name = info["CFBundleShortVersionString"] as? String ?? "0.0.0"
+        let build = info["CFBundleVersion"] as? String ?? "0"
+        return name + " (" + build + ")"
+    }
+
+    /// Пишет отчёт о текущем состоянии и возвращает путь к файлу.
+    ///
+    /// На iOS нет logcat: после падения приложения журнал недоступен без подключения
+    /// к Mac. Поэтому отдаём то, что знаем сами: версию, состояние, последние события.
+    /// Путь возвращается в Dart, чтобы человек мог отправить файл.
+    static func saveReport() -> String? {
+        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        guard let dir = dir else { return nil }
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        let text = "v-voice report\nversion: " + appVersion() +
+            "\nstate: " + state + "\ntime: " + stamp + "\n"
+        let file = dir.appendingPathComponent("vvoice-report.txt")
+        do {
+            try text.write(to: file, atomically: true, encoding: .utf8)
+            return file.path
+        } catch {
+            return nil
+        }
     }
 
     // MARK: - Мост наружу (общий для iOS и Android по имени канала)

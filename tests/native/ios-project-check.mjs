@@ -262,6 +262,26 @@ try {
   // Урезанная копия без ios/ — не повод считать проект сломанным.
 }
 
+// 13. Паритет записи: методы записи Dart обязаны существовать и в Android, и в iOS.
+// Иначе кнопка на одной платформе молча ничего не делает. Батарея, догон и сессии — нет:
+// это свойства Android-службы, на iOS их не бывает, и Dart это переживает.
+try {
+  const dart = fs.readFileSync('apps/mobile/lib/src/method_channel_bridge.dart', 'utf8');
+  const android = fs.readFileSync('apps/mobile/android/app/src/main/kotlin/ru/vernadsky/vvoice/RecordingChannel.kt', 'utf8');
+  const ios = fs.readFileSync('apps/mobile/ios/Runner/RecordingChannel.swift', 'utf8');
+  const RECORDING = ['start', 'stop', 'pause', 'resume', 'appVersion', 'saveReport'];
+  for (const name of RECORDING) {
+    if (!dart.includes("'" + name + "'")) {
+      problems.push('метод ' + name + ' не вызывается из Dart, но объявлен обязательным');
+      continue;
+    }
+    if (!android.includes('"' + name + '"')) problems.push('метод ' + name + ' есть в Dart, но не в Android-канале');
+    if (!ios.includes('case "' + name + '"')) problems.push('метод ' + name + ' есть в Dart, но не в iOS-канале');
+  }
+} catch {
+  // Урезанная копия без одной из платформ — не повод считать проект сломанным.
+}
+
 if (problems.length) {
   console.error('❌ проект Xcode сломан:');
   for (const p of problems) console.error('  ' + p);
