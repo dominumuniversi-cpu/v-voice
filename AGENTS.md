@@ -32,6 +32,7 @@
 | `docs/ARCHITECTURE/AI-PROVIDERS.md` | какие модели/провайдеры подключать и как |
 | `docs/RESEARCH/RESEARCH-2026-11.md` | обзор решений, сравнение сервисов и библиотек |
 | `docs/ARCHITECTURE/STAND.md` | стенд /voice/ на DIMAS: адрес, токен, пересборка, ловушки nginx |
+| `docs/CURRENT-VERSION.md` | **что сейчас на стенде**: адреса, версии, установка на телефон, что делать при вылете |
 | `docs/ARCHITECTURE/BUILD-TOOLING.md` | сборка в контейнере: образ, тома кэшей, таблица «кто использует» |
 | `docs/ARCHITECTURE/LIVE-RUN.md` | живой прогон без ключей (демо-режим), порт, токен, маршрут, ожидаемое |
 | `docs/ROADMAP/ROADMAP.md` | дорожная карта и связь с issues/milestones |
