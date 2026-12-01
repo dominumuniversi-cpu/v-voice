@@ -82,7 +82,8 @@
 		2F1A0000000000000000C006 /* Configs */ = {
 			isa = PBXGroup;
 			children = (
-					PLACEHOLDER_NEVER_MATCH
+				2F1A00000000000000000A0D /* Debug.xcconfig */,
+				2F1A00000000000000000A0E /* Release.xcconfig */,
 			);
 			name = Configs;
 			sourceTree = "<group>";

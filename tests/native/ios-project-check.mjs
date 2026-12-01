@@ -23,7 +23,19 @@ if (missing.length) {
   problems.push('ссылки на несуществующие объекты: ' + missing.join(', '));
 }
 
-// 2. Скобки должны сходиться: обрезанный файл Xcode отвергает так же жёстко.
+// 2. Внутри списков проекта не бывает строк, которые не являются ссылкой на объект:
+// такая строка молча выбрасывается, и группа остаётся пустой (CocoaPods падал на этом).
+for (const m of text.matchAll(/children = \(([\s\S]*?)\);/g)) {
+  for (const line of m[1].split('\n')) {
+    const item = line.trim().replace(/,$/, '');
+    if (!item) continue;
+    if (!/^[0-9A-F]{24}( \/\*.*\*\/)?$/.test(item)) {
+      problems.push('в списке группы ссылка не-UUID: ' + item.slice(0, 40));
+    }
+  }
+}
+
+// 3. Скобки должны сходиться: обрезанный файл Xcode отвергает так же жёстко.
 let depth = 0;
 for (const ch of text) {
   if (ch === '{') depth += 1;
