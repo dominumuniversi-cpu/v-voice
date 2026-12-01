@@ -14,15 +14,37 @@ import io.flutter.embedding.engine.FlutterEngine
  */
 class MainActivity : FlutterActivity() {
 
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        // Пока журнал не начат, падение на старте пропадает бесследно.
+        CrashLog.start(applicationContext, AppInfo.version(applicationContext))
+        CrashLog.step(applicationContext, "MainActivity.onCreate")
+        super.onCreate(savedInstanceState)
+        CrashLog.step(applicationContext, "MainActivity.onCreate: Flutter создан")
+        // Первый кадр — момент, когда Dart строит экран. Если он падает, последняя строка
+        // журнала укажет на этот шаг, а не на «приложение почему-то закрылось».
+        window.decorView.post {
+            CrashLog.step(applicationContext, "первый кадр: экран построен")
+        }
+    }
+
     override fun configureFlutterEngine(@NonNull flutterEngine: FlutterEngine) {
+        CrashLog.step(applicationContext, "configureFlutterEngine")
         super.configureFlutterEngine(flutterEngine)
+        CrashLog.step(applicationContext, "плагины Flutter подключены")
         RecordingChannel(this, flutterEngine.dartExecutor.binaryMessenger)
         RecordingChannel.attach(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
+        CrashLog.step(applicationContext, "канал записи зарегистрирован")
         ActivityCompat.requestPermissions(
             this,
             arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS),
             REQ_PERMISSIONS
         )
+        CrashLog.step(applicationContext, "запрошены разрешения")
+    }
+
+    override fun onResume() {
+        super.onResume()
+        CrashLog.step(applicationContext, "MainActivity.onResume")
     }
 
     companion object { private const val REQ_PERMISSIONS = 1001 }

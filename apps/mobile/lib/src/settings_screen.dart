@@ -60,6 +60,9 @@ class Pair {
 
 class _SettingsScreenState extends State<SettingsScreen> {
 
+  /// Версия установленного приложения. Пусто — пока не спросили или платформа не ответила.
+  String appVersionText = '';
+
   /// Что показать после попытки сохранить отчёт о сбое.
   String? reportNote;
   bool reportOk = false;
@@ -90,6 +93,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   void initState() {
+    _loadAppVersion();
     super.initState();
     final keeper = _keeper;
     if (keeper != null) {
@@ -148,6 +152,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   /// Сохранение ключа устройства. Пустой ключ — законное «замка нет».
+
+  /// Спрашивает у платформы версию сборки. Ошибку не показываем: без версии
+  /// экран работает, а шум в интерфейсе из-за подписи не нужен.
+  Future<void> _loadAppVersion() async {
+    final version = await widget.recorder?.appVersion();
+    if (!mounted || version == null) return;
+    setState(() { appVersionText = version; });
+  }
 
   /// Сохраняет журнал сбоев в файл и показывает, куда он лёг.
   ///
@@ -370,6 +382,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
               child: Text('Ключ сохранён.', style: TextStyle(color: VVTheme.ok, fontSize: 12)),
             ),
           const SizedBox(height: 24),
+          // Версия на виду: по ней человек понимает, что на телефоне именно новая сборка,
+          // а не старая из памяти. Без этого «скачал новую» неотличимо от «скачал ту же».
+          if (appVersionText.isNotEmpty)
+            SelectableText(
+              'Версия приложения: ' + appVersionText,
+              style: const TextStyle(fontSize: 12, color: VVTheme.inkMuted),
+            ),
+          if (appVersionText.isNotEmpty) const SizedBox(height: 12),
           // Отчёт о сбое: без компьютера и без adb. Нужен, когда приложение падает
           // так, что не успевает сказать причину само.
           const Text('Если что-то падает', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),

@@ -65,6 +65,11 @@ class MethodChannelBridge implements RecordingBridge {
 
   @override
   /// Сохраняет отчёт о сбое в файл и возвращает путь (null — не вышло).
+  /// Версия приложения из манифеста: человек должен видеть, что стоит новая сборка.
+  Future<String?> appVersion() async {
+    return _method.invokeMethod<String>('appVersion');
+  }
+
   Future<String?> saveReport() async {
     return _method.invokeMethod<String>('saveReport');
   }

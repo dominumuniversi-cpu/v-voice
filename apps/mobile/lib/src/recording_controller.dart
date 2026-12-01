@@ -44,6 +44,9 @@ abstract class RecordingBridge {
   /// Отчёт о сбое: путь к сохранённому файлу или null. По умолчанию — ничего.
   Future<String?> saveReport() async => null;
 
+  /// Версия приложения для показа на экране. По умолчанию пусто (тесты, настольные сборки).
+  Future<String?> appVersion() async => null;
+
   /// Сессия, куда служба записи уже дослала звук целиком. Спрашиваем при открытии разбора:
   /// событие в этот момент экран мог пропустить, пока его самого не было на экране.
   Future<String> acceptedSession() async => '';
@@ -126,6 +129,8 @@ class RecordingController {
 
   /// Сохраняет отчёт о сбое на телефон и возвращает путь к файлу.
   Future<String?> saveReport() => bridge.saveReport();
+
+  Future<String?> appVersion() => bridge.appVersion();
 
   /// Запоминает, что звук этой записи уже целиком на сервере. Экран больше не возит её заново.
   ///

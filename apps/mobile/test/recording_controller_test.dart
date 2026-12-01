@@ -23,6 +23,10 @@ class FakeBridge implements RecordingBridge {
   @override
   Future<void> openBatterySettings() async {}
 
+  /// Версия приложения: в тестах без телефона.
+  @override
+  Future<String?> appVersion() async => '0.2.0 (2)';
+
   /// Отчёт о сбое: в тестах ничего не сохраняем, но контракт соблюдаем.
   @override
   Future<String?> saveReport() async => '/tmp/report.txt';

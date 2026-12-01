@@ -51,6 +51,9 @@ class RecordingChannel(private val context: Context, messenger: BinaryMessenger)
                 // Отчёт о сбое читается из системного журнала задним числом: упавшее
                 // приложение себя описать не может. Путь к файлу вернётся в UI.
                 "saveReport" -> result.success(DiagnosticReports.saveLogReport(context))
+                // Номер версии и дата сборки прямо из пакета: человек должен видеть,
+                // какая версия у него стоит, не заходя в настройки телефона.
+                "appVersion" -> result.success(AppInfo.version(context))
                 // Сессия, куда служба записи уже дослала звук целиком (пусто — ещё нет).
                 "acceptedSession" -> result.success(RecordingLink.acceptedSession)
                 // Догон звука: экран просит службу дослать накопленное (она живёт и в фоне).
