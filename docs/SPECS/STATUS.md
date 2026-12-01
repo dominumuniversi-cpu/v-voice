@@ -48,7 +48,7 @@
 | **Приём звука кусками** | **есть**: телефон шлёт куски по 128 КБ со смещением, сервер склеивает один WAV; повтор куска не пишется, дыра закрывается тишиной (до 10 мин), огромная дыра пишется на своё место; место на диске проверяется при каждом куске (507), DELETE удаляет и склейку | `services/api/vvoice/audio_stream.py` |
 | **Живой текст с телефона** | **есть**: распознанные на телефоне фразы идут на сервер в открытую сессию | `/api/v1/sessions/{id}/live-text`, `RecordingService.kt` |
 | **Место на диске** | **есть**: `/api/v1/health` отдаёт свободные гигабайты и часы записи, предупреждение при остатке меньше 1.5 часа; телефон показывает подсказку по своему диску | `http_api.py`, `recording_controller.dart` |
-| **Сборка для телефона** | Android: `flutter build apk --release`, артефакт `v-voice-android-apk` в CI. iOS: **не собирается** — нет `Runner.xcodeproj` (см. `apps/mobile/ios/README.md`) | `.github/workflows/ci.yml` |
+| **Сборка для телефона** | Android: `flutter build apk --release`, артефакт `v-voice-android-apk`. iOS: `flutter build ios --no-codesign` на macOS, артефакт `v-voice-ios-build`; установка на iPhone требует подписи Apple (см. `apps/mobile/ios/README.md`) | `.github/workflows/ci.yml` |
 | **Проверки** | **23 гайда (файлов) + 172 Flutter + 568 серверных** | `npm run check`, `.github/workflows/ci.yml` |
 
 ## Живой прогон

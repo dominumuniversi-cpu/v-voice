@@ -153,14 +153,11 @@ jobs:
           path: apps/mobile/build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
 
-  # iOS ОСТАНОВЛЕН: в apps/mobile/ios нет Runner.xcodeproj — папка содержит только наши исходники
-  # (RecordingEngine.swift, Info.plist) и шаблон из SDK. Сборка из шаблона выдала бы чужое
-  # приложение-пустышку под нашим именем, а не наше. Подробности и путь решения —
-  # apps/mobile/ios/README.md. Ограничение названо, а не спрятано.
-  # Чтобы включить: сгенерировать проект (flutter create --platforms=ios .), закоммитить
-  # Runner.xcodeproj и вернуть `if: false` с этой задачи.
+  # iOS: на Linux нет toolchain Apple, поэтому сборка идёт на macOS. Проект Runner.xcodeproj
+  # теперь в репозитории — до этого папка ios содержала только наши .swift и шаблон, и собрать
+  # было нечего. Приложение не подписывается: для установки на iPhone нужна подпись учетной
+  # записью Apple. Итог — Runner.app в архиве, ставится через Xcode (Devices and Simulators).
   ios:
-    if: false
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -175,8 +172,6 @@ jobs:
       - name: build ios without codesign
         working-directory: apps/mobile
         run: |
-          # flutter build ios сам ставит CocoaPods; отдельный pod install нужен не всем проектам
-          # и на чистой машине падает до первого pub get — поэтому его здесь нет.
           for attempt in 1 2 3; do
             flutter build ios --release --no-codesign && exit 0
             echo "попытка $attempt не удалась, ждём и пробуем снова"
