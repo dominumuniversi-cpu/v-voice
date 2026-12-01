@@ -352,8 +352,11 @@ class RecordingController {
     });
   }
 
-  Future<void> start() async {
-    if (state == RecordingState.recording) return;
+  /// Возвращает ответ натива ("ok" | "denied" | …): экран объясняет отказ человеку,
+  /// а не молчит. Раньше результат терялся здесь, и «нажал — ничего не произошло»
+  /// было буквальным описанием поведения.
+  Future<String> start() async {
+    if (state == RecordingState.recording) return 'ok';
     lastError = '';
     final result = await bridge.start();
     if (result == 'ok') {
@@ -363,6 +366,7 @@ class RecordingController {
       lastError = RecordingError.explain(result);
     }
     _emit();
+    return result;
   }
 
   /// Пауза. Состояние меняется только после ответа натива: показать «на паузе», когда запись

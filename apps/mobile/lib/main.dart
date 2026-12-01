@@ -624,7 +624,20 @@ class _ListenScreenState extends State<ListenScreen> {
     _forgetAudioStream();
     // Метка перед нативным стартом: по журналу видно, дошло ли нажатие до нашей стороны.
     await widget.controller.noteStep('экран: передаю старт записи');
-    await widget.controller.start();
+    final outcome = await widget.controller.start();
+    // Ответ старта раньше выбрасывался: при отказе человек видел «ничего не произошло».
+    if (outcome != 'ok' && mounted) _reportStartProblem(outcome);
+  }
+
+  /// Объясняет отказ старта словами человека, а не кодом моста.
+  void _reportStartProblem(String outcome) {
+    final text = switch (outcome) {
+      'denied' => 'Нет доступа к микрофону. Разрешите его для приложения в настройках телефона.',
+      'not_allowed_in_background' => 'Запись в фоне запрещена. Откройте настройки и нажмите «Разрешить фоновую работу».',
+      'start_failed' => 'Не удалось начать запись. Попробуйте ещё раз или перезапустите приложение.',
+      _ => 'Запись не началась: ' + outcome,
+    };
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text), duration: const Duration(seconds: 8)));
   }
 
   /// Идёт запуск записи: второй старт до окончания первого не начинается.
