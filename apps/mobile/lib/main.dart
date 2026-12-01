@@ -647,10 +647,12 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
     final bridge = widget.controller.bridge;
     final restricted = await bridge.batteryRestricted();
     if (!restricted || !mounted) return true;
+    if (_batteryAsked) return true;
 
     // 1. Решение принимает человек. Диалог только возвращает выбор, ничего не запуская.
     final choice = await _askBatteryChoice();
     if (!mounted) return false;
+    _batteryAsked = true;
 
     switch (choice) {
       case _BatteryChoice.later:
@@ -779,6 +781,11 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
       _checkBatteryAfterReturn();
     }
   }
+
+  /// Человек уже ответил на вопрос об ограничении батареи в этом запуске.
+  /// «Позже» — решение, а не приглашение спросить ещё раз: раньше при каждом нажатии
+  /// «Слушаю» диалог возвращался, и это выглядело как «предупреждение выводится снова».
+  bool _batteryAsked = false;
 
   /// Идёт запуск записи. Кнопка «Слушаю» остаётся нажимаемой всё время подготовки —
   /// согласие, предупреждение, системные настройки, — и каждое повторное нажатие запускало
