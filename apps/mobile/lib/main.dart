@@ -802,6 +802,19 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
   /// Человек побывал в настройках. Спрашиваем систему заново и, если разрешение выдано,
   /// начинаем запись сразу: возвращаться к кнопке ему незачем.
   Future<void> _checkBatteryAfterReturn() async {
+    // Тот же флаг, что и у обычного старта: запуск после настроек — это тот же запуск,
+    // а не отдельный случай, которому защита не нужна.
+    if (_starting) return;
+    _starting = true;
+    try {
+      await _checkBatteryAfterReturnInner();
+    } finally {
+      _starting = false;
+      if (mounted) setState(() {});
+    }
+  }
+
+  Future<void> _checkBatteryAfterReturnInner() async {
     final stillRestricted = await widget.controller.bridge.batteryRestricted();
     if (!mounted) return;
     if (!stillRestricted) {
