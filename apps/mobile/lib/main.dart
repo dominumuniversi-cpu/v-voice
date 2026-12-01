@@ -67,7 +67,7 @@ class ListenScreen extends StatefulWidget {
   State<ListenScreen> createState() => _ListenScreenState();
 }
 
-class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver {
+class _ListenScreenState extends State<ListenScreen> {
   final SessionModel session = SessionModel();
   Timer? _ticker;
 
@@ -648,7 +648,6 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
     widget.controller.syncListener = null;
     _catchUpTimer?.cancel();
     _ticker?.cancel();
