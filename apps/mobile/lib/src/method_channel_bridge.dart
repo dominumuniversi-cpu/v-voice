@@ -64,6 +64,11 @@ class MethodChannelBridge implements RecordingBridge {
   }
 
   @override
+  /// Сохраняет отчёт о сбое в файл и возвращает путь (null — не вышло).
+  Future<String?> saveReport() async {
+    return _method.invokeMethod<String>('saveReport');
+  }
+
   Future<void> putSyncConfig(String baseUrl, String deviceToken) async {
     try {
       await _method.invokeMethod<String>('putSyncConfig', <String, String>{

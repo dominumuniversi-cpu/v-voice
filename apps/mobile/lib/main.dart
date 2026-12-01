@@ -782,6 +782,8 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
                     onPressed: () => Navigator.of(context).push(
                       MaterialPageRoute<void>(
                         builder: (_) => SettingsScreen(
+                          // Отчёт о сбое живёт в нативной части: экран берёт его у контроллера.
+                          recorder: widget.controller,
                           api: scope.config.api,
                           initialServerUrl: scope.serverUrl,
                           store: PrefsServerStore(),
@@ -907,6 +909,15 @@ class _ListenScreenState extends State<ListenScreen> with WidgetsBindingObserver
                   padding: const EdgeInsets.only(top: 8),
                   child: Text(c.storageHint(),
                       style: const TextStyle(fontSize: 13, color: VVTheme.warnSoft)),
+                ),
+              if (scope.storageProblem != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Text(
+                    'Настройки не прочитались, приложение работает на умолчаниях. '
+                    'Откройте настройки и укажите адрес сервера заново. Причина: ' + scope.storageProblem!,
+                    style: const TextStyle(color: VVTheme.warn, fontSize: 13),
+                  ),
                 ),
               if (c.lastError.isNotEmpty)
                 Padding(

@@ -255,16 +255,45 @@ class RecordingService : Service() {
         }
     }
 
+    /// Открывает микрофон, перебирая источники звука от безопасного к специализированному.
+    ///
+    /// Зачем перебор: VOICE_RECOGNITION на части прошивок Samsung (S10/S20, Android 12)
+    /// роняет процесс нативным исключением до возврата конструктора — Java его не ловит.
+    /// MIC такого не требует и работает везде; остальные — запас.
+    private fun openMicrophone(minBuf: Int): AudioRecord? {
+        val sources = intArrayOf(
+            MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.DEFAULT,
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+        )
+        for (source in sources) {
+            try {
+                val rec = AudioRecord(
+                    source, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minBuf * 4
+                )
+                if (rec.state == AudioRecord.STATE_INITIALIZED) return rec
+                rec.release()
+            } catch (e: Exception) {
+                // Источник не подошёл — пробуем следующий. Здесь ловим IllegalArgumentException
+                // и SecurityException; нативный краш перехватить нельзя, поэтому MIC идёт первым.
+                Log.w(TAG, "источник звука " + source + " не подошёл: " + e.message)
+            }
+        }
+        return null
+    }
+
     private fun startRecording() {
         acquireWakeLock()
         requestAudioFocus()
         if (running) return
         val minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        val record = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minBuf * 4
-        )
-        if (record.state != AudioRecord.STATE_INITIALIZED) {
+        // Источник звука пробуем по очереди: VOICE_RECOGNITION на части прошивок Samsung
+        // (S10/S20, Android 12) роняет процесс нативным исключением ещё до возврата
+        // конструктора — из Java его не перехватить. MIC как первый выбор безопаснее:
+        // это обычная запись с микрофона, без требований к голосовому триггеру.
+        val record = openMicrophone(minBuf)
+        if (record == null || record.state != AudioRecord.STATE_INITIALIZED) {
+            record?.release()
             // Микрофона нет — файла не будет: прошлая запись не должна подменить это имя.
             currentFile = null
             RecordingChannel.emitError("mic_unavailable")

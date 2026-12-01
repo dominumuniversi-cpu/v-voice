@@ -41,6 +41,9 @@ abstract class RecordingBridge {
   /// Адрес сервера и ключ для догона в фоне: служба записи досылает звук сама.
   Future<void> putSyncConfig(String baseUrl, String deviceToken) async {}
 
+  /// Отчёт о сбое: путь к сохранённому файлу или null. По умолчанию — ничего.
+  Future<String?> saveReport() async => null;
+
   /// Сессия, куда служба записи уже дослала звук целиком. Спрашиваем при открытии разбора:
   /// событие в этот момент экран мог пропустить, пока его самого не было на экране.
   Future<String> acceptedSession() async => '';
@@ -120,6 +123,9 @@ class RecordingController {
   /// Отдать службе адрес сервера и ключ. Без них фоновый догон не знает, куда слать звук.
   Future<void> putSyncConfig(String baseUrl, String deviceToken) =>
       bridge.putSyncConfig(baseUrl, deviceToken);
+
+  /// Сохраняет отчёт о сбое на телефон и возвращает путь к файлу.
+  Future<String?> saveReport() => bridge.saveReport();
 
   /// Запоминает, что звук этой записи уже целиком на сервере. Экран больше не возит её заново.
   ///

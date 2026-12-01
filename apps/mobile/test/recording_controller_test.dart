@@ -23,6 +23,10 @@ class FakeBridge implements RecordingBridge {
   @override
   Future<void> openBatterySettings() async {}
 
+  /// Отчёт о сбое: в тестах ничего не сохраняем, но контракт соблюдаем.
+  @override
+  Future<String?> saveReport() async => '/tmp/report.txt';
+
   /// Записи на телефоне. Пусто: тесты про запись и состояние, не про файлы.
   @override
   Future<List<Map<String, Object>>> listRecordings() async => recovered;

@@ -4,6 +4,7 @@ import 'api_client.dart';
 import 'consent_model.dart';
 import 'consent_store.dart';
 import 'providers_model.dart';
+import 'recording_controller.dart';
 import 'server_settings.dart';
 import 'device_key_store.dart';
 import 'server_store.dart';
@@ -19,10 +20,14 @@ import 'theme.dart';
 ///  - «Проверить» сначала прогоняет простые правила на телефоне (пустой ключ, пробел, обрезок)
 ///    и только потом идёт в сеть — так человек получает ответ мгновенно, без ожидания.
 class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({super.key, this.api, this.initialServerUrl = '', this.store, this.consentStore, this.deviceKeyStore, this.initialDeviceKey = '', this.initialTrustSelfSigned = false, this.trustStore});
+  const SettingsScreen({super.key, this.recorder, this.api, this.initialServerUrl = '', this.store, this.consentStore, this.deviceKeyStore, this.initialDeviceKey = '', this.initialTrustSelfSigned = false, this.trustStore});
 
   /// Начальное состояние переключателя доверия сертификату (в тестах — из памяти).
   final bool initialTrustSelfSigned;
+
+  /// Контроллер записи: через него нативные части доступны (в том числе отчёт о сбое).
+  /// Отдельный параметр, потому что ApiClient — про сеть, а отчёт — про телефон.
+  final RecordingController? recorder;
 
   /// Где хранится доверие сертификату. null — живёт до закрытия экрана (в тестах).
   final ServerStore? trustStore;
@@ -54,6 +59,10 @@ class Pair {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
+
+  /// Что показать после попытки сохранить отчёт о сбое.
+  String? reportNote;
+  bool reportOk = false;
   String selectedKind = 'asr';
   String? activePreset;
   final Map<String, TextEditingController> keys = {};
@@ -139,6 +148,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   /// Сохранение ключа устройства. Пустой ключ — законное «замка нет».
+
+  /// Сохраняет журнал сбоев в файл и показывает, куда он лёг.
+  ///
+  /// Ошибку не глотаем: если отчёт не сохранился, человек должен знать,
+  /// что файла не будет, а не искать его наугад.
+  Future<void> _saveReport() async {
+    final path = await widget.recorder?.saveReport();
+    if (!mounted) return;
+    setState(() {
+      reportOk = path != null;
+      reportNote = path != null
+          ? 'Отчёт сохранён: ' + path + '\nОтправьте этот файл разработчику.'
+          : 'Отчёт не сохранился: телефон не дал доступ к журналу.';
+    });
+  }
+
   Future<void> _saveDeviceKey() async {
     final problem = deviceKeyProblem(deviceKey.text);
     if (problem != null) {
@@ -343,6 +368,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
             const Padding(
               padding: EdgeInsets.only(top: 6),
               child: Text('Ключ сохранён.', style: TextStyle(color: VVTheme.ok, fontSize: 12)),
+            ),
+          const SizedBox(height: 24),
+          // Отчёт о сбое: без компьютера и без adb. Нужен, когда приложение падает
+          // так, что не успевает сказать причину само.
+          const Text('Если что-то падает', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 6),
+          OutlinedButton(
+            onPressed: () { _saveReport(); },
+            child: const Text('Сохранить отчёт для разработчика'),
+          ),
+          if (reportNote != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(reportNote!, style: TextStyle(color: reportOk ? VVTheme.ok : VVTheme.warn, fontSize: 12)),
             ),
           const SizedBox(height: 24),
           const Text('Что разбирать', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),

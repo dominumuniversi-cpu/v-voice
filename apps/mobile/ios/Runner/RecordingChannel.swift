@@ -37,6 +37,7 @@ final class RecordingChannel: NSObject {
             case "state":
                 result(RecordingChannel.state)
             default:
+                // Ровно как на Android (RecordingChannel.kt): неизвестный метод — FlutterMethodNotImplemented.
                 result(FlutterMethodNotImplemented)
             }
         }

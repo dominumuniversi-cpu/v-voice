@@ -17,6 +17,7 @@ class ServerScope extends InheritedWidget {
     required this.serverUrl,
     this.deviceToken = '',
     this.trustSelfSigned = false,
+    this.storageProblem,
     required this.onChanged,
     this.onTrustChanged,
     required super.child,
@@ -30,6 +31,9 @@ class ServerScope extends InheritedWidget {
 
   /// Принимать самоподписанный сертификат этого адреса (стенд на домашнем компьютере).
   final bool trustSelfSigned;
+
+  /// Настройки не прочитались — приложение работает на умолчаниях, и это не скрывается.
+  final String? storageProblem;
 
   /// Смена адреса: сохраняет и перерисовывает всех, кто читает адрес.
   final Future<void> Function(String) onChanged;
@@ -50,7 +54,8 @@ class ServerScope extends InheritedWidget {
   bool updateShouldNotify(ServerScope oldWidget) =>
       oldWidget.serverUrl != serverUrl ||
       oldWidget.deviceToken != deviceToken ||
-      oldWidget.trustSelfSigned != trustSelfSigned;
+      oldWidget.trustSelfSigned != trustSelfSigned ||
+      oldWidget.storageProblem != storageProblem;
 }
 
 /// Загрузка сохранённого адреса при старте: первое, что делает приложение.
@@ -84,6 +89,9 @@ class _ServerScopeLoaderState extends State<ServerScopeLoader> {
   String _token = '';
   bool _trust = false;
 
+  /// Причина, по которой настройки не прочитались. Показывается на главном экране.
+  String? _storageProblem;
+
   /// Та же связка правил, что и на экране настроек: одно место проверки адреса.
   ServerSettingsKeeper get _keeper => ServerSettingsKeeper(
         store: widget.store,
@@ -97,12 +105,24 @@ class _ServerScopeLoaderState extends State<ServerScopeLoader> {
     _load();
   }
 
+  /// Сбой хранилища не должен превращаться в пустой экран.
+  /// Первая версия читала настройки без защиты: исключение плагина оставляло _url = null,
+  /// и приложение «висело» на пустом экране без единого слова о причине (Android, 01.12.2026).
   Future<void> _load() async {
-    final keeper = _keeper;
-    final url = await keeper.load(AppConfig.defaultServer);
-    final token = (await widget.tokenStore?.read()) ?? '';
-    // '1' — человек разрешил принимать сертификат своего стенда; всё остальное — не разрешил.
-    final trust = ((await widget.trustStore?.read()) ?? '') == '1';
+    String url;
+    String token = '';
+    var trust = false;
+    try {
+      url = await _keeper.load(AppConfig.defaultServer);
+      token = (await widget.tokenStore?.read()) ?? '';
+      // '1' — человек разрешил принимать сертификат своего стенда; всё остальное — не разрешил.
+      trust = ((await widget.trustStore?.read()) ?? '') == '1';
+    } catch (e) {
+      // Работаем на умолчаниях и говорим об этом вслух: молчаливое падение режима настроек
+      // хуже, чем экран с честной строкой «настройки не прочитались».
+      url = AppConfig.defaultServer;
+      _storageProblem = e.toString();
+    }
     if (mounted) {
       setState(() {
         _url = url;
@@ -139,6 +159,7 @@ class _ServerScopeLoaderState extends State<ServerScopeLoader> {
       serverUrl: url,
       deviceToken: _token,
       trustSelfSigned: _trust,
+      storageProblem: _storageProblem,
       onChanged: _change,
       onTrustChanged: _setTrust,
       child: widget.child(context),
