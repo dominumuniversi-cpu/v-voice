@@ -44,7 +44,11 @@ class RecordingChannel(private val context: Context, messenger: BinaryMessenger)
                 // Отвечаем ЖИВЫМ фактом службы, а не полем этого объекта. После падения процесса
                 // канал создаётся заново, и его "idle" врал: служба писала, экран думал, что тихо,
                 // и следующее нажатие поднимало вторую запись — «микрофон занят» от самого себя.
-                "state" -> result.success(liveState())
+                "noteStep" -> {
+                CrashLog.step(context, call.argument<String>("text") ?: "")
+                result.success(null)
+            }
+            "state" -> result.success(liveState())
                 // «Телефон разрешает нам работать в фоне» — на Xiaomi/Huawei/Oppo ответ часто нет,
                 // и человек об этом не знает, пока не потеряет запись встречи.
                 "batteryRestricted" -> result.success(batteryRestricted())

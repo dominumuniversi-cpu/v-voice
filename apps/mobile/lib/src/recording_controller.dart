@@ -52,6 +52,10 @@ abstract class RecordingBridge {
   /// Журнал шагов записи. По умолчанию пусто: на настольных сборках его нет.
   Future<String?> readSteps() async => null;
 
+  /// Записать строку в тот же журнал шагов, что показывает readSteps.
+  /// По умолчанию — ничего: тестовому бриджу журнал не нужен.
+  Future<void> noteStep(String text) async {}
+
   /// Сессия, куда служба записи уже дослала звук целиком. Спрашиваем при открытии разбора:
   /// событие в этот момент экран мог пропустить, пока его самого не было на экране.
   Future<String> acceptedSession() async => '';
@@ -138,6 +142,8 @@ class RecordingController {
   Future<String?> appVersion() => bridge.appVersion();
 
   Future<String?> readSteps() => bridge.readSteps();
+
+  Future<void> noteStep(String text) => bridge.noteStep(text);
 
   /// Запоминает, что звук этой записи уже целиком на сервере. Экран больше не возит её заново.
   ///

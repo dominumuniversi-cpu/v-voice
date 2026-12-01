@@ -75,6 +75,12 @@ class MethodChannelBridge implements RecordingBridge {
     return _method.invokeMethod<String>('readSteps');
   }
 
+  /// Дописать строку в журнал шагов: экран отмечает то, что видит сам, а не натив.
+  @override
+  Future<void> noteStep(String text) async {
+    await _method.invokeMethod<void>('noteStep', {'text': text});
+  }
+
   Future<String?> saveReport() async {
     return _method.invokeMethod<String>('saveReport');
   }
