@@ -199,6 +199,32 @@ try {
   // Урезанная копия без ios/ — не повод считать проект сломанным.
 }
 
+// 10. Порядок фаз у цели Runner как в эталоне flutter create: скрипт сборки Flutter
+// идёт ПЕРВЫМ, иначе Swift компилируется раньше, чем появится Flutter.framework
+// ("No such module 'Flutter'"). Embed Frameworks — фаза копирования, не скрипт.
+try {
+  const pbx = fs.readFileSync('apps/mobile/ios/Runner.xcodeproj/project.pbxproj', 'utf8');
+  // Порядок в файле: isa = PBXNativeTarget; … buildConfigurationList … buildPhases = ( … ); … name = Runner;
+  const m = pbx.match(/\/\* Runner \*\/ = \{\s*isa = PBXNativeTarget;[\s\S]*?buildPhases = \(([\s\S]*?)\);/);
+  if (m) {
+    const names = [...m[1].matchAll(/\/\* (.+?) \*\//g)].map((x) => x[1]);
+    if (names[0] !== 'Run Script') {
+      problems.push('первая фаза цели Runner — ' + names[0] + ', а должно быть Run Script');
+    }
+    if (!names.includes('Embed Frameworks') || !names.includes('Thin Binary')) {
+      problems.push('у цели Runner нет Embed Frameworks или Thin Binary');
+    }
+  } else {
+    problems.push('не нашёл фазы сборки цели Runner');
+  }
+  const embed = pbx.match(/([0-9A-F]{24}) \/\* Embed Frameworks \*\/ = \{\s*isa = (\w+);/);
+  if (embed && embed[2] !== 'PBXCopyFilesBuildPhase') {
+    problems.push('Embed Frameworks объявлена как ' + embed[2] + ', а должна быть PBXCopyFilesBuildPhase');
+  }
+} catch {
+  // Урезанная копия без ios/ — не повод считать проект сломанным.
+}
+
 if (problems.length) {
   console.error('❌ проект Xcode сломан:');
   for (const p of problems) console.error('  ' + p);
