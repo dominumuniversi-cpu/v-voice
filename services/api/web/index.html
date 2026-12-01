@@ -3,6 +3,15 @@
 <link rel="icon" href="data:,">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Умный диктофон</title>
+<!-- Установка на iPhone и Android: без манифеста «Добавить на экран Домой» даёт закладку,
+     а не приложение. С манифестом — свою иконку и полноэкранный режим без адресной строки. -->
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#2f6f5e">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Диктофон">
+<link rel="apple-touch-icon" href="icon-192.png">
 <style>
 :root{--ink:#12161a;--muted:#6b7681;--bg:#f4f1ea;--surface:#fff;--accent:#2f6f5e;--warn:#b4553a;--line:#e3ded3}
 *{box-sizing:border-box}
@@ -284,6 +293,38 @@ function render(d){
   const q=$('#questions');q.innerHTML='';(d.open_questions||[]).forEach(x=>{const text=clean(x&&typeof x==='object'?(x.text||x.title||''):x);if(!text)return;const li=document.createElement('li');li.textContent=text;q.appendChild(li)});
   if(!q.children.length){q.innerHTML='<li class="muted">Разбор не нашёл открытых вопросов.</li>'}
 }
+// --- Установка на телефон (PWA) ----------------------------------------------------------
+// Зачем подсказка: на iPhone человек не найдёт установку сам — её дают только через
+// «Поделиться → На экран Домой» в Safari. Без подсказки приложение остаётся закладкой.
+if('serviceWorker' in navigator){
+  window.addEventListener('load',()=>{navigator.serviceWorker.register('sw.js',{scope:'./'}).catch(()=>{})});
+}
+(function installHint(){
+  const standalone=window.matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
+  // Уже открыто как приложение — подсказку не показываем никогда.
+  if(standalone)return;
+  let deferred=null;
+  const box=document.createElement('div');
+  box.id='install-hint';
+  box.style.cssText='display:none;margin:0 0 12px;padding:12px 14px;border-radius:14px;background:#fff;'+
+    'border:1px solid var(--line);font-size:14px;line-height:1.45';
+  const isIOS=/iphone|ipad|ipod/i.test(navigator.userAgent);
+  const text=isIOS
+    ? 'Чтобы приложение было под рукой: в Safari нажмите <b>Поделиться</b> (квадрат со стрелкой вверх) → <b>На экран «Домой»</b>. Откроется без адресной строки.'
+    : 'Поставьте приложение на телефон: меню браузера → <b>Установить приложение</b> (или «Добавить на главный экран»).';
+  box.innerHTML=text+' <button class="ghost" style="padding:6px 12px;font-size:13px;margin-left:8px">Скрыть</button>';
+  const main=document.querySelector('main');
+  if(main)main.insertBefore(box,main.firstChild);
+  // Показываем один раз: навязчивая подсказка мешает записывать.
+  if(!localStorage.getItem('vvoice.installHintHidden'))box.style.display='block';
+  box.querySelector('button').onclick=()=>{box.style.display='none';localStorage.setItem('vvoice.installHintHidden','1')};
+  // Android: свой путь установки через браузерное событие.
+  window.addEventListener('beforeinstallprompt',(e)=>{e.preventDefault();deferred=e;
+    const b=document.createElement('button');b.textContent='Установить';b.style.marginLeft='8px';b.onclick=async()=>{
+      if(deferred){deferred.prompt();deferred=null;box.style.display='none'}
+    };box.appendChild(b);});
+})();
+
 $('#start').onclick=start;$('#pause').onclick=togglePause;$('#stop').onclick=stop;$('#analyze').onclick=analyze;
 
 // --- Разговоры: журнал, разбор, расшифровка и звук ------------------------------------------

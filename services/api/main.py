@@ -339,6 +339,45 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
         return True
 
+    def _serve_asset(self) -> bool:
+        """Отдаёт файлы рядом со страницей: манифест, иконки, работника службы.
+
+        Зачем отдельно от страницы: браузеру на iPhone нужен manifest.json и иконки,
+        чтобы «Добавить на экран Домой» дало настоящую иконку и полноэкранный режим,
+        а не снимок страницы. Токен здесь не нужен: это оформление, а не данные.
+        """
+        path = _safe_path(self.path)
+        prefix = '/voice/'
+        if not path.startswith(prefix):
+            return False
+        name = path[len(prefix):]
+        # Только простые имена рядом со страницей: без вложенности и переходов вверх.
+        if not name or '/' in name or '\\' in name or name.startswith('.'):
+            return False
+        allowed = {
+            'manifest.json': 'application/manifest+json',
+            'sw.js': 'text/javascript; charset=utf-8',
+            'icon-192.png': 'image/png',
+            'icon-512.png': 'image/png',
+        }
+        kind = allowed.get(name)
+        if kind is None:
+            return False
+        target = Path(__file__).resolve().parent / 'web' / name
+        if not target.is_file():
+            return False
+        body = target.read_bytes()
+        self.send_response(200)
+        self.send_header('Content-Type', kind)
+        self.send_header('Content-Length', str(len(body)))
+        # Манифест и иконки не меняются между сборками — кэш обновляем сутками.
+        self.send_header('Cache-Control', 'public, max-age=86400')
+        # Работник службы обязан лежать в корне области — проверка на стороне браузера.
+        self.send_header('Service-Worker-Allowed', '/voice/')
+        self.end_headers()
+        self.wfile.write(body)
+        return True
+
     def _serve_page(self) -> bool:
         """Отдаёт веб-экран стенда на /voice/ и /voice.
 
@@ -363,7 +402,7 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def _dispatch(self, method: str) -> None:
-        if method == 'GET' and (self._serve_page() or self._serve_download()):
+        if method == 'GET' and (self._serve_page() or self._serve_asset() or self._serve_download()):
             return
         # Стенд живёт под /voice/ за nginx, и префикс приходит внутри пути. Без снятия
         # /voice/api/v1/health превратится в 404, хотя сервер здоров.
