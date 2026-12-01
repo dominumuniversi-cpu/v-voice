@@ -20,8 +20,6 @@ import 'src/session_model.dart';
 import 'src/settings_screen.dart';
 import 'src/theme.dart';
 
-/// Что человек выбрал в предупреждении об ограничениях батареи.
-
 /// Точка входа. Экран один: «Слушаю» -> живой текст -> выжимка и задачи.
 void main() => runApp(const VoiceApp());
 
