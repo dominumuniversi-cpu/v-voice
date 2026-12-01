@@ -160,7 +160,9 @@ jobs:
   # было нечего. Приложение не подписывается: для установки на iPhone нужна подпись учетной
   # записью Apple. Итог — Runner.app в архиве, ставится через Xcode (Devices and Simulators).
   ios:
-    runs-on: macos-latest
+    # Xcode 26 (macos-latest) несовместим с Flutter 3.24.5: падение на 'import Flutter'
+    # из-за Bridging header dependency scanning. На macos-15 по умолчанию Xcode 16.4.
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
