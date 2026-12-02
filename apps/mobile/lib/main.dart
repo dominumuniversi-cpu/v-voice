@@ -628,6 +628,17 @@ class _ListenScreenState extends State<ListenScreen> {
     if (!mounted) return;
     _forgetAudioStream();
     // Метка перед нативным стартом: по журналу видно, дошло ли нажатие до нашей стороны.
+    // Служба отправляет звук сама и берёт адрес из своей памяти. Экран его туда
+    // никогда не передавал: сервер молчал «ещё не начал принимать», потому что
+    // служба не знала, куда слать. Передаём перед каждым стартом записи.
+    final savedUrl = await PrefsServerStore().read();
+    final savedToken = await PrefsTokenStore().read();
+    if (savedUrl != null && savedUrl.isNotEmpty) {
+      await widget.controller.putSyncConfig(savedUrl, savedToken ?? '');
+      await widget.controller.noteStep('экран: адрес сервера передан службе');
+    } else {
+      await widget.controller.noteStep('экран: адрес сервера не задан — отправка не пойдёт');
+    }
     await widget.controller.noteStep('экран: передаю старт записи');
     final outcome = await widget.controller.start();
     await widget.controller.noteStep('экран: натив ответил: ' + outcome);
@@ -698,7 +709,7 @@ class _ListenScreenState extends State<ListenScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                const SelectableText('Версия: 0.4.10 (32)', style: TextStyle(fontWeight: FontWeight.w600)),
+                const SelectableText('Версия: 0.4.11 (33)', style: TextStyle(fontWeight: FontWeight.w600)),
                 const SizedBox(height: 4),
                 if (reportPath != null)
                   SelectableText('Файл отчёта: ' + reportPath, style: const TextStyle(fontSize: 11)),
