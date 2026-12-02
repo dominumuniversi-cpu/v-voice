@@ -63,7 +63,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   /// Версия, известная из Dart-кода при сборке. Показывается ВСЕГДА: раньше строка
   /// появлялась только если ответил натив, и при молчании платформы человек не видел версии.
-  static const String appBuildVersion = '0.4.3 (25)';
+  static const String appBuildVersion = '0.4.4 (26)';
 
   /// Уточнение от платформы (номер сборки и дата). Пусто — платформа не ответила.
   String appVersionText = appBuildVersion;
@@ -75,6 +75,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String? activePreset;
   final Map<String, TextEditingController> keys = {};
   final Map<String, Pair> results = {};
+  /// Внешний веб-сервер: доступен из любой сети, адрес не зависит от домашней сети.
+  static const String externalVoiceServer = 'https://188.226.71.169/voice/';
+
+  /// Стенд в домашней сети: быстрый, но только из локальной сети.
+  static const String localVoiceServer = 'https://192.168.8.49/voice/';
+
   late TextEditingController server = TextEditingController(text: widget.initialServerUrl);
   /// Ключ устройства: сервер с замком без него отвечает 401.
   late final TextEditingController deviceKey = TextEditingController(text: widget.initialDeviceKey);
@@ -134,6 +140,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   /// Сохранение адреса: сначала проверяем на опечатки, потом принимаем.
+  /// Подставляет готовый адрес в поле и сразу сохраняет: лишний шаг «нажмите Сохранить»
+  /// после явного выбора сервера только сбивает.
+  void _useServer(String url, String label) {
+    server.text = url;
+    savedNote = 'Выбран сервер: ' + label + '. Адрес сохранён.';
+    _saveServer();
+  }
+
   Future<void> _saveServer() async {
     final keeper = _keeper;
     final problem = keeper == null
@@ -368,6 +382,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
         padding: const EdgeInsets.all(20),
         children: [
           const Text('Сервер', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 6),
+          // Готовые адреса: человек не должен знать, где живёт сервер, и вписывать IP руками.
+          // Своего адреса нет — поле ниже остаётся для ручного ввода.
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton(
+                onPressed: () { _useServer(externalVoiceServer, 'Внешний веб-сервер'); },
+                child: const Text('Внешний веб-сервер'),
+              ),
+              OutlinedButton(
+                onPressed: () { _useServer(localVoiceServer, 'Стенд в локальной сети'); },
+                child: const Text('Стенд в сети'),
+              ),
+            ],
+          ),
           const SizedBox(height: 8),
           _serverStatusCard(),
           const SizedBox(height: 20),
