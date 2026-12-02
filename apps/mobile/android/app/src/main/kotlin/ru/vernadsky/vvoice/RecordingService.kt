@@ -268,6 +268,7 @@ class RecordingService : Service() {
             MediaRecorder.AudioSource.VOICE_RECOGNITION,
         )
         for (source in sources) {
+            CrashLog.step(this, "запись: пробую источник звука " + source)
             try {
                 val rec = AudioRecord(
                     source, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minBuf * 4
@@ -278,6 +279,7 @@ class RecordingService : Service() {
                 // Источник не подошёл — пробуем следующий. Здесь ловим IllegalArgumentException
                 // и SecurityException; нативный краш перехватить нельзя, поэтому MIC идёт первым.
                 Log.w(TAG, "источник звука " + source + " не подошёл: " + e.message)
+                CrashLog.step(this, "запись: источник " + source + " не подошёл: " + e.message)
             }
         }
         return null
@@ -288,14 +290,21 @@ class RecordingService : Service() {
         // забирал аудиофокус у работающего экземпляра, тот терял микрофон,
         // и следующий запуск получал «микрофон занят» от собственного же приложения.
         if (running) return
+        // Метки перед каждым шагом: после «команда старта» журнал молчал 59 секунд, и было
+        // не видно, на чём служба остановилась. Одна из этих строк назовёт точку точно.
+        CrashLog.step(this, "запись: беру блокировку экрана")
         acquireWakeLock()
+        CrashLog.step(this, "запись: запрашиваю аудиофокус")
         requestAudioFocus()
+        CrashLog.step(this, "запись: считаю буфер")
         val minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        CrashLog.step(this, "запись: открываю микрофон, буфер=" + minBuf)
         // Источник звука пробуем по очереди: VOICE_RECOGNITION на части прошивок Samsung
         // (S10/S20, Android 12) роняет процесс нативным исключением ещё до возврата
         // конструктора — из Java его не перехватить. MIC как первый выбор безопаснее:
         // это обычная запись с микрофона, без требований к голосовому триггеру.
         val record = openMicrophone(minBuf)
+        CrashLog.step(this, "запись: микрофон " + (if (record == null) "не создан" else "состояние " + record.state))
         if (record == null || record.state != AudioRecord.STATE_INITIALIZED) {
             record?.release()
             // Микрофона нет — файла не будет: прошлая запись не должна подменить это имя.
@@ -337,6 +346,7 @@ class RecordingService : Service() {
             stopSelf(lastStartId)
             return
         }
+        CrashLog.step(this, "запись: файл открыт")
         writer?.write(WavHeader.empty(SAMPLE_RATE))
         // Место на телефоне — до начала записи и по ходу: час разговора это ~115 МБ,
         // и узнать о нехватке лучше заранее, чем на середине совещания.
