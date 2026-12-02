@@ -18,6 +18,7 @@ import io.flutter.embedding.engine.FlutterEngine
 class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        installCrashHandler();
         // Пока журнал не начат, падение на старте пропадает бесследно.
         CrashLog.start(applicationContext, AppInfo.version(applicationContext))
         CrashLog.step(applicationContext, "MainActivity.onCreate")
@@ -27,6 +28,31 @@ class MainActivity : FlutterActivity() {
         // журнала укажет на этот шаг, а не на «приложение почему-то закрылось».
         window.decorView.post {
             CrashLog.step(applicationContext, "первый кадр: экран построен")
+        }
+    }
+
+    /// Пишет стек необработанного исключения в журнал до того, как процесс упадёт.
+    ///
+    /// Зачем: без этого вылет оставлял только «приложение закрылось» — ни места, ни причины,
+    /// и ни человек на телефоне, ни я на компьютере не могли сказать, что случилось.
+    @Suppress("PrivatePropertyName")
+    private fun installCrashHandler() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            try {
+                CrashLog.step(
+                    applicationContext,
+                    "ПАДЕНИЕ в потоке " + thread.name + ": " + error.javaClass.name + ": " + error.message,
+                )
+                // Верхние 12 строк стека: хватает, чтобы увидеть, кто первым сломался.
+                error.stackTrace.take(12).forEach { frame ->
+                    CrashLog.step(applicationContext, "  " + frame.toString())
+                }
+            } catch (ignored: Throwable) {
+                // Журнал может быть недоступен (нет места, нет прав) — падение всё равно
+                // должно произойти штатно, иначе появится цикл.
+            }
+            previous?.uncaughtException(thread, error)
         }
     }
 

@@ -61,8 +61,12 @@ class Pair {
 
 class _SettingsScreenState extends State<SettingsScreen> {
 
-  /// Версия установленного приложения. Пусто — пока не спросили или платформа не ответила.
-  String appVersionText = '';
+  /// Версия, известная из Dart-кода при сборке. Показывается ВСЕГДА: раньше строка
+  /// появлялась только если ответил натив, и при молчании платформы человек не видел версии.
+  static const String appBuildVersion = '0.4.3 (25)';
+
+  /// Уточнение от платформы (номер сборки и дата). Пусто — платформа не ответила.
+  String appVersionText = appBuildVersion;
 
   /// Что показать после попытки сохранить отчёт о сбое.
   String? reportNote;
@@ -159,7 +163,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _loadAppVersion() async {
     final version = await widget.recorder?.appVersion();
     if (!mounted || version == null) return;
-    setState(() { appVersionText = version; });
+    setState(() { appVersionText = appBuildVersion + ' / платформа: ' + version; });
   }
 
   /// Показывает журнал шагов текстом в отдельном окне.
@@ -431,12 +435,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const SizedBox(height: 24),
           // Версия на виду: по ней человек понимает, что на телефоне именно новая сборка,
           // а не старая из памяти. Без этого «скачал новую» неотличимо от «скачал ту же».
-          if (appVersionText.isNotEmpty)
-            SelectableText(
-              'Версия приложения: ' + appVersionText,
-              style: const TextStyle(fontSize: 12, color: VVTheme.inkMuted),
-            ),
-          if (appVersionText.isNotEmpty) const SizedBox(height: 12),
+          SelectableText(
+            'Версия приложения: ' + appVersionText,
+            style: const TextStyle(fontSize: 12, color: VVTheme.inkMuted),
+          ),
+          const SizedBox(height: 12),
           // Отчёт о сбое: без компьютера и без adb. Нужен, когда приложение падает
           // так, что не успевает сказать причину само.
           const Text('Если что-то падает', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
