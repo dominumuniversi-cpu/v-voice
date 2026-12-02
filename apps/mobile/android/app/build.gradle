@@ -44,6 +44,11 @@ android {
             storePassword "vvoice2026"
             keyAlias "vvoice"
             keyPassword "vvoice2026"
+            // Все схемы подписи. С одной v2 часть устройств отказывает в установке,
+            // а после смены ключа Android требует и v3 — иначе «приложение не установлено».
+            enableV1Signing true
+            enableV2Signing true
+            enableV3Signing true
         }
     }
 
