@@ -186,8 +186,15 @@ class RecordingService : Service() {
         val channel = NotificationChannel(
             CHANNEL_ID,
             getString(R.string.recording_channel),
-            NotificationManager.IMPORTANCE_LOW
+            // LOW ещё пропускает звук на части прошивок; MIN — без звука и вибрации совсем.
+            NotificationManager.IMPORTANCE_MIN
         )
+        // Звук выключен явно: цифра «принято» обновляется каждые несколько секунд,
+        // и каждое обновление давало писк, хотя запись этого не требует.
+        channel.setSound(null, null)
+        channel.enableVibration(false)
+        channel.setShowBadge(false)
+        // Уже созданный канал сохраняет прежние настройки — перезаписываем их при старте.
         nm.createNotificationChannel(channel)
 
         // Кнопка «Стоп» обязательна: телефон в кармане, и остановить запись иначе нечем.
@@ -353,13 +360,16 @@ class RecordingService : Service() {
         emitFreeSpace()
 
         startedAtMs = System.currentTimeMillis()
+        CrashLog.step(this, "запись: стартую AudioRecord")
         record.startRecording()
+        CrashLog.step(this, "запись: AudioRecord капает, состояние " + record.recordingState)
         recorder = record
         RecordingChannel.emitState("recording")
         if (denied < 3) startPhoneRecognition()
 
         // Буфер пишется на диск каждые ~200 мс: система может убить процесс, аудио должно остаться.
         worker = Thread {
+            CrashLog.step(applicationContext, "поток чтения стартовал")
             val buf = ByteArray(minBuf)
             var sinceLevel = 0
             var headerTick = 0

@@ -63,7 +63,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   /// Версия, известная из Dart-кода при сборке. Показывается ВСЕГДА: раньше строка
   /// появлялась только если ответил натив, и при молчании платформы человек не видел версии.
-  static const String appBuildVersion = '0.4.7 (29)';
+  static const String appBuildVersion = '0.4.8 (30)';
 
   /// Уточнение от платформы (номер сборки и дата). Пусто — платформа не ответила.
   String appVersionText = appBuildVersion;
@@ -77,9 +77,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final Map<String, Pair> results = {};
   /// Внешний веб-сервер: доступен из любой сети, адрес не зависит от домашней сети.
   static const String externalVoiceServer = 'https://188.226.71.169/voice/';
-
-  /// Стенд в домашней сети: быстрый, но только из локальной сети.
-  static const String localVoiceServer = 'https://192.168.8.49/voice/';
 
   late TextEditingController server = TextEditingController(text: widget.initialServerUrl);
   /// Ключ устройства: сервер с замком без него отвечает 401.
@@ -392,10 +389,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
               OutlinedButton(
                 onPressed: () { _useServer(externalVoiceServer, 'Внешний веб-сервер'); },
                 child: const Text('Внешний веб-сервер'),
-              ),
-              OutlinedButton(
-                onPressed: () { _useServer(localVoiceServer, 'Стенд в локальной сети'); },
-                child: const Text('Стенд в сети'),
               ),
             ],
           ),
