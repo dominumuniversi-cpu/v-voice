@@ -260,16 +260,33 @@ class RecordingChannel(private val context: Context, messenger: BinaryMessenger)
             prefs.edit().putString(KEY_API, baseUrl.trim().trimEnd('/')).putString(KEY_TOKEN, token.trim()).apply()
         }
 
-        /** Сервер уже принял весь звук этого файла: экран не должен возить его заново. */
-        fun emitServerAccepted(sessionId: String) {
-            eventSink?.success(mapOf("type" to "server_accepted", "session" to sessionId))
+        /**
+         * Единственная дверь событий в Dart.
+         *
+         * Почему так: служба записи живёт в своём потоке (Thread-8), а Flutter принимает
+         * сообщения канала ТОЛЬКО из главного потока. Прямой вызов из фонового потока давал
+         * RuntimeException «Methods marked with @UiThread must be executed on the main thread»
+         * и ронял процесс ровно в момент старта записи — человек видел вылет по кнопке «Слушаю».
+         */
+        private fun emitToFlutter(event: Map<String, Any>) {
+            val main = android.os.Handler(android.os.Looper.getMainLooper())
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                eventSink?.success(event)
+            } else {
+                main.post { eventSink?.success(event) }
+            }
         }
 
-        fun emitState(newState: String) { state = newState; eventSink?.success(mapOf("type" to "state", "value" to newState)) }
-        fun emitError(code: String) { eventSink?.success(mapOf("type" to "error", "code" to code)) }
+        /** Сервер уже принял весь звук этого файла: экран не должен возить его заново. */
+        fun emitServerAccepted(sessionId: String) {
+            emitToFlutter(mapOf("type" to "server_accepted", "session" to sessionId))
+        }
+
+        fun emitState(newState: String) { state = newState; emitToFlutter(mapOf("type" to "state", "value" to newState)) }
+        fun emitError(code: String) { emitToFlutter(mapOf("type" to "error", "code" to code)) }
 
         /** Уровень 0..1 для индикатора — тот же формат и имя поля, что в iOS. */
-        fun emitLevel(rms: Float) { eventSink?.success(mapOf("type" to "level", "value" to rms)) }
+        fun emitLevel(rms: Float) { emitToFlutter(mapOf("type" to "level", "value" to rms)) }
 
         /**
          * Запись сохранена: путь к файлу и длительность.
@@ -284,11 +301,11 @@ class RecordingChannel(private val context: Context, messenger: BinaryMessenger)
          * которого нет смысла проверять отдельно.
          */
         fun emitAudio(pcm: ByteArray) {
-            eventSink?.success(mapOf("type" to "audio", "pcm" to pcm))
+            emitToFlutter(mapOf("type" to "audio", "pcm" to pcm))
         }
 
         fun emitSaved(path: String, durationMs: Long) {
-            eventSink?.success(mapOf("type" to "saved", "path" to path, "duration_ms" to durationMs))
+            emitToFlutter(mapOf("type" to "saved", "path" to path, "duration_ms" to durationMs))
         }
 
         /**
@@ -298,7 +315,7 @@ class RecordingChannel(private val context: Context, messenger: BinaryMessenger)
          * его своим маршрутом. Смешивать с "live" нельзя — там приходит ответ облака.
          */
         fun emitPhoneText(text: String, startS: Double, endS: Double, final: Boolean) {
-            eventSink?.success(mapOf(
+            emitToFlutter(mapOf(
                 "type" to "phone_text", "text" to text,
                 "start_s" to startS, "end_s" to endS, "final" to final,
             ))
@@ -306,7 +323,7 @@ class RecordingChannel(private val context: Context, messenger: BinaryMessenger)
 
         /** Свободное место на телефоне: меньше — раньше предупредим человека. */
         fun emitStorage(freeBytes: Long) {
-            eventSink?.success(mapOf("type" to "storage", "free_bytes" to freeBytes))
+            emitToFlutter(mapOf("type" to "storage", "free_bytes" to freeBytes))
         }
     }
 }

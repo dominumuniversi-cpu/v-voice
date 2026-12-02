@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'src/api_client.dart';
 import 'src/audio_file.dart';
@@ -678,6 +679,55 @@ class _ListenScreenState extends State<ListenScreen> {
     });
   }
 
+  /// Версия сборки, журнал шагов и путь к файлу — одним окном с главного экрана.
+  ///
+  /// Зачем: владелец не нашёл ни версии, ни журнала в настройках. Диагностика должна быть
+  /// в один клик там, где он уже стоит, иначе вылет остаётся без причины.
+  Future<void> _showVersionAndLog(BuildContext context) async {
+    final steps = await widget.controller.readSteps();
+    final reportPath = await widget.controller.saveReport();
+    if (!context.mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Версия и журнал'),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const SelectableText('Версия: 0.4.6 (28)', style: TextStyle(fontWeight: FontWeight.w600)),
+                const SizedBox(height: 4),
+                if (reportPath != null)
+                  SelectableText('Файл отчёта: ' + reportPath, style: const TextStyle(fontSize: 11)),
+                const SizedBox(height: 12),
+                SelectableText(
+                  (steps == null || steps.trim().isEmpty) ? 'Журнал пуст.' : steps,
+                  style: const TextStyle(fontSize: 11, fontFamily: 'monospace'),
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: steps ?? ''));
+              Navigator.of(ctx).pop();
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Журнал скопирован. Вставьте его в сообщение.')),
+              );
+            },
+            child: const Text('Скопировать журнал'),
+          ),
+          TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Закрыть')),
+        ],
+      ),
+    );
+  }
+
   @override
   void dispose() {
     _changesSub?.cancel();
@@ -714,6 +764,14 @@ class _ListenScreenState extends State<ListenScreen> {
                     const SizedBox(width: 8),
                     LevelMeter(level: widget.controller.level),
                   ],
+                  const SizedBox(width: 8),
+                  // Журнал в один клик с главного экрана: владелец не нашёл его в настройках,
+                  // а без журнала вылет остаётся без причины. Кнопка видна всегда.
+                  IconButton(
+                    tooltip: 'Версия и журнал',
+                    icon: const Icon(Icons.bug_report_outlined, size: 20, color: VVTheme.inkMuted),
+                    onPressed: () => _showVersionAndLog(context),
+                  ),
                   const SizedBox(width: 8),
                   // Записи, оставшиеся после сбоя: показать — единственный способ не потерять разговор.
                   IconButton(
