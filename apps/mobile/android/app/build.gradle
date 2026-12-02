@@ -35,9 +35,21 @@ android {
         versionName = flutterVersionName
     }
 
+    // Постоянный ключ подписи. Отладочный ключ генерируется заново при каждой сборке
+    // в новом контейнере, и Android отказывался ставить новую версию поверх старой:
+    // людям приходилось удалять приложение. Ключ лежит в проекте и не меняется.
+    signingConfigs {
+        release {
+            storeFile file("release.keystore")
+            storePassword "vvoice2026"
+            keyAlias "vvoice"
+            keyPassword "vvoice2026"
+        }
+    }
+
     buildTypes {
         release {
-            signingConfig = signingConfigs.debug
+            signingConfig signingConfigs.release
         }
     }
 }

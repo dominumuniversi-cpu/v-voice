@@ -41,7 +41,9 @@ void main() {
     });
 
     test('есть готовые адреса для быстрого выбора', () {
-      expect(ServerSettings.presets.length, greaterThanOrEqualTo(2));
+      // Один рабочий адрес: внешний веб-сервер. Внутренние убраны намеренно (владелец, 02.12.2026):
+    // домашний адрес снаружи даёт «сервер недоступен» и выглядит как поломка приложения.
+    expect(ServerSettings.presets, ['https://188.226.71.169/voice/']);
       expect(ServerSettings.presets.first.startsWith('https://'), isTrue);
     });
   });

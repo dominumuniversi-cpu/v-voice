@@ -64,7 +64,7 @@ class _FirstRunScreenState extends State<FirstRunScreen> {
             TextField(
               controller: _field,
               keyboardType: TextInputType.url,
-              decoration: const InputDecoration(hintText: 'v-voice.ru или 192.168.8.49:8000', isDense: true),
+              decoration: const InputDecoration(hintText: 'https://188.226.71.169/voice/', isDense: true),
               onSubmitted: (_) => _submit(),
             ),
             if (_problem != null) ...[
