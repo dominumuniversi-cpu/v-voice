@@ -698,7 +698,7 @@ class _ListenScreenState extends State<ListenScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                const SelectableText('Версия: 0.4.9 (31)', style: TextStyle(fontWeight: FontWeight.w600)),
+                const SelectableText('Версия: 0.4.10 (32)', style: TextStyle(fontWeight: FontWeight.w600)),
                 const SizedBox(height: 4),
                 if (reportPath != null)
                   SelectableText('Файл отчёта: ' + reportPath, style: const TextStyle(fontSize: 11)),

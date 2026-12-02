@@ -622,6 +622,9 @@ class RecordingService : Service() {
         }
     }
 
+    /** Выдан ли нам фокус хоть раз: начальное LOSS_TRANSIENT потерей не считается. */
+    private var focusGranted = false
+
     private fun requestAudioFocus() {
         try {
             val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -633,8 +636,23 @@ class RecordingService : Service() {
                         .build()
                 )
                 .setOnAudioFocusChangeListener { change ->
+                    // Сразу после requestAudioFocus система присылает начальное состояние
+                    // LOSS_TRANSIENT — это НЕ потеря фокуса, а «ещё не выдан». Если принять его
+                    // за потерю, экран пишет «Микрофон занят», хотя запись идёт нормально.
+                    // Поэтому потеря считается только после того, как фокус был получен.
+                    CrashLog.step(this, "фокус: событие " + change + ", фокус получен: " + focusGranted)
+                    if (change == AudioManager.AUDIOFOCUS_GAIN) {
+                        focusGranted = true
+                    }
+                    if (!focusGranted) return@setOnAudioFocusChangeListener
                     // Потеря надолго — это звонок или чужой диктофон: предупреждаем сразу.
                     if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                        // Третья проверка: если AudioRecord реально пишет, фокус нам не критичен —
+                        // пугать человека «микрофон занят» при живом микрофоне нельзя.
+                        if (recorder?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                            CrashLog.step(this, "фокус: потеря, но запись идёт — предупреждение не показываем")
+                            return@setOnAudioFocusChangeListener
+                        }
                         voiceLost = true
                         RecordingChannel.emitError("audio_focus_lost")
                         noticeLocked = true

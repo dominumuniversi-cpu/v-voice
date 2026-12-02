@@ -232,7 +232,15 @@ class RecordingChannel(private val context: Context, messenger: BinaryMessenger)
             eventsChannel?.setStreamHandler(object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
                     eventSink = events
-                    events?.success(mapOf("type" to "state", "value" to state))
+                    appContext?.let { ctx ->
+                        // Живое состояние службы, а не сохранённое поле: запись могла уже идти
+                        // к моменту подписки — тогда экран застревал в «Готовлю…».
+                        val now = if (RecordingService.isRunning) {
+                            if (RecordingService.isPausedNow) "paused" else "recording"
+                        } else state
+                        CrashLog.step(ctx, "подписка готова, отдаю состояние: " + now)
+                        events?.success(mapOf("type" to "state", "value" to now))
+                    }
                 }
 
                 override fun onCancel(arguments: Any?) {
@@ -282,7 +290,11 @@ class RecordingChannel(private val context: Context, messenger: BinaryMessenger)
             emitToFlutter(mapOf("type" to "server_accepted", "session" to sessionId))
         }
 
-        fun emitState(newState: String) { state = newState; emitToFlutter(mapOf("type" to "state", "value" to newState)) }
+        fun emitState(newState: String) {
+            state = newState
+            appContext?.let { ctx -> CrashLog.step(ctx, "событие: state=" + newState + ", подписчик: " + (eventSink != null)) }
+            emitToFlutter(mapOf("type" to "state", "value" to newState))
+        }
         fun emitError(code: String) { emitToFlutter(mapOf("type" to "error", "code" to code)) }
 
         /** Уровень 0..1 для индикатора — тот же формат и имя поля, что в iOS. */
