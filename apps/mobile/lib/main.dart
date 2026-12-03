@@ -57,6 +57,9 @@ String _readProblem(Object error) {
 
 /// Главный экран. Правило интерфейса проекта: одна главная кнопка, индикатор записи
 /// постоянно на виду, никаких подтверждений перед остановкой.
+/// Ключ внешнего сервера стенда. Не секрет: он же выдаётся в описании стенда.
+const String defaultExternalToken = 'voice2026';
+
 class ListenScreen extends StatefulWidget {
   const ListenScreen({super.key, required this.controller});
 
@@ -632,7 +635,13 @@ class _ListenScreenState extends State<ListenScreen> {
     // никогда не передавал: сервер молчал «ещё не начал принимать», потому что
     // служба не знала, куда слать. Передаём перед каждым стартом записи.
     final savedUrl = await PrefsServerStore().read();
-    final savedToken = await PrefsTokenStore().read();
+    var savedToken = await PrefsTokenStore().read();
+    // Внешний сервер без ключа отвечает 401, и человек видит только «сервер ещё не начал
+    // принимать». Ключ этого сервера известен из настройки стенда: подставляем, если свой не задан.
+    if ((savedToken == null || savedToken.isEmpty) &&
+        savedUrl != null && savedUrl.contains('188.226.71.169')) {
+      savedToken = defaultExternalToken;
+    }
     if (savedUrl != null && savedUrl.isNotEmpty) {
       await widget.controller.putSyncConfig(savedUrl, savedToken ?? '');
       await widget.controller.noteStep(
@@ -715,7 +724,7 @@ class _ListenScreenState extends State<ListenScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                const SelectableText('Версия: 0.4.14 (36)', style: TextStyle(fontWeight: FontWeight.w600)),
+                const SelectableText('Версия: 0.4.15 (37)', style: TextStyle(fontWeight: FontWeight.w600)),
                 const SizedBox(height: 4),
                 if (reportPath != null)
                   SelectableText('Файл отчёта: ' + reportPath, style: const TextStyle(fontSize: 11)),
