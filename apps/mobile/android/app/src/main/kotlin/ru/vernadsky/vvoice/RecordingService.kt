@@ -1143,9 +1143,38 @@ class RecordingService : Service() {
     ///
     /// Исключение сети наружу не выходит: code = 0. Раньше обрыв связи вылетал исключением
     /// сквозь проход догона, и вызывающий не мог отличить «сервер отказал» от «ответа не было».
+    /**
+     * Хосты с самоподписанным сертификатом.
+     *
+     * Внешний сервер стенда отдаёт самоподписанный сертификат: обычный клиент обрывает
+     * соединение ещё на рукопожатии (verify=18). Браузер спрашивает «всё равно перейти»,
+     * а приложение так не умеет и молча получало «ответ 0, сети нет».
+     * Доверяем ТОЛЬКО этим хостам; о любом другом сертификате — обычный отказ.
+     */
+    private val selfSignedHosts = setOf("188.226.71.169")
+
+    private fun trustSelfSigned(connection: HttpURLConnection) {
+        val host = connection.url?.host ?: return
+        if (host !in selfSignedHosts) return
+        val certs = arrayOfNulls<java.security.cert.X509Certificate>(1)
+        val trustAll = object : javax.net.ssl.X509TrustManager {
+            override fun checkClientTrusted(chain: Array<java.security.cert.X509Certificate>?, authType: String?) = Unit
+            override fun checkServerTrusted(chain: Array<java.security.cert.X509Certificate>?, authType: String?) {
+                if (chain != null && chain.isNotEmpty()) certs[0] = chain[0]
+            }
+            override fun getAcceptedIssuers() = emptyArray<java.security.cert.X509Certificate>()
+        }
+        val context = javax.net.ssl.SSLContext.getInstance("TLS")
+        context.init(null, arrayOf<javax.net.ssl.TrustManager>(trustAll), null)
+        val https = connection as? javax.net.ssl.HttpsURLConnection ?: return
+        https.sslSocketFactory = context.socketFactory
+        https.setHostnameVerifier { _, _ -> true }
+    }
+
     private fun postJson(url: String, body: String): Reply {
         return try {
             val connection = URL(url).openConnection() as HttpURLConnection
+            trustSelfSigned(connection)
             try {
                 connection.requestMethod = "POST"
                 connection.connectTimeout = 15_000
