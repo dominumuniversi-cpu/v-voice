@@ -847,10 +847,21 @@ class RecordingService : Service() {
         val source = File(path)
         var size = source.length()
         if (size <= 0L) return true
-        val session = openSession(api) ?: return false
+        val session = openSession(api) ?: run {
+            val probe = postJson(api + "/api/v1/sessions/open", "{}")
+            CrashLog.step(applicationContext,
+                "догон архива: сессия не открылась, ответ " + probe.code +
+                    (if (probe.code == 401) " (нет ключа устройства)" else ""))
+            return false
+        }
         val started = postJson(api + "/api/v1/sessions/" + session + "/audio/start", "{}")
         // 409 — сессию уже закрыли: в неё не дописать, но звук этого файла не доставлен.
         // Повторять его каждый проход незачем, а «досланным» он не считается.
+        if (started.code != 200) {
+            // Архивная запись: без кода «не отправилось» неотличимо от «сервер не принимает».
+            CrashLog.step(applicationContext,
+                "догон архива: приём не открылся, ответ " + started.code + " — " + started.body.take(120))
+        }
         if (started.code == 409) return false
         if (started.code in 400..499) return true
         if (started.code != 200) return false
@@ -1024,7 +1035,12 @@ class RecordingService : Service() {
                 notifyAccepted(session)
                 return
             }
-            if (started.code != 200) return
+            if (started.code != 200) {
+                // Приём не открылся: сессия есть, а звук слать некуда. Без кода это молчание.
+                CrashLog.step(applicationContext,
+                    "догон: приём не открылся, ответ " + started.code + " — " + started.body.take(120))
+                return
+            }
             syncOffset = JSONObject(started.body).optLong("offset", 0L)
         }
         val source = File(path)
