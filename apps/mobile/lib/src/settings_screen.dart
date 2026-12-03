@@ -63,7 +63,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   /// Версия, известная из Dart-кода при сборке. Показывается ВСЕГДА: раньше строка
   /// появлялась только если ответил натив, и при молчании платформы человек не видел версии.
-  static const String appBuildVersion = '0.4.13 (35)';
+  static const String appBuildVersion = '0.4.14 (36)';
 
   /// Уточнение от платформы (номер сборки и дата). Пусто — платформа не ответила.
   String appVersionText = appBuildVersion;
@@ -80,6 +80,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   late TextEditingController server = TextEditingController(text: widget.initialServerUrl);
   /// Ключ устройства: сервер с замком без него отвечает 401.
+  ///
+  /// Внешний сервер (188.226.71.169) ключ требует всегда: без него сессия не откроется,
+  /// а приложение покажет «сервер ещё не начал принимать» и не скажет почему.
+  static const String deviceKeyHint = 'Ключ внешнего сервера, например voice2026';
   late final TextEditingController deviceKey = TextEditingController(text: widget.initialDeviceKey);
   bool busy = false;
   String? serverProblem;
@@ -440,8 +444,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   controller: deviceKey,
                   obscureText: true,
                   decoration: InputDecoration(
-                    labelText: 'Ключ устройства (если сервер с замком)',
-                    hintText: 'можно оставить пустым',
+                    labelText: 'Ключ устройства (внешнему серверу обязателен)',
+                    hintText: deviceKeyHint,
                     isDense: true,
                     errorText: deviceKeyProblemText,
                   ),

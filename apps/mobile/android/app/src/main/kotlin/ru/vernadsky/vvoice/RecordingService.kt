@@ -998,7 +998,14 @@ class RecordingService : Service() {
             syncSession = it
             CrashLog.step(applicationContext, "догон: сессия открыта " + it)
         } ?: run {
-            CrashLog.step(applicationContext, "догон: сессия не открылась")
+            // Код ответа здесь важнее слова: 401 — нет ключа, 404 — не тот путь,
+            // 0 — сети нет. Без него все три случая выглядели одинаково.
+            val probe = postJson(api + "/api/v1/sessions/open", "{}")
+            CrashLog.step(applicationContext,
+                "догон: сессия не открылась, ответ " + probe.code +
+                    (if (probe.code == 401) " (нет ключа устройства)" else "") +
+                    (if (probe.code == 404) " (не тот адрес сервера)" else "") +
+                    (if (probe.code == 0) " (сеть не отвечает)" else ""))
             return
         }
         // Только про ЭТУ сессию: принятая в прошлом сессия — не повод бросить догон новой записи.

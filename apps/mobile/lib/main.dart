@@ -635,7 +635,13 @@ class _ListenScreenState extends State<ListenScreen> {
     final savedToken = await PrefsTokenStore().read();
     if (savedUrl != null && savedUrl.isNotEmpty) {
       await widget.controller.putSyncConfig(savedUrl, savedToken ?? '');
-      await widget.controller.noteStep('экран: адрес сервера передан службе');
+      await widget.controller.noteStep(
+        (savedToken == null || savedToken.isEmpty)
+            // Без ключа внешний сервер отвечает 401, и служба молча не открывает сессию.
+            // Лучше сказать об этом словами, чем показывать «сервер ещё не начал принимать».
+            ? 'экран: адрес передан, но ключ устройства не задан — сервер не пустит'
+            : 'экран: адрес сервера и ключ переданы службе',
+      );
     } else {
       await widget.controller.noteStep('экран: адрес сервера не задан — отправка не пойдёт');
     }
@@ -709,7 +715,7 @@ class _ListenScreenState extends State<ListenScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                const SelectableText('Версия: 0.4.13 (35)', style: TextStyle(fontWeight: FontWeight.w600)),
+                const SelectableText('Версия: 0.4.14 (36)', style: TextStyle(fontWeight: FontWeight.w600)),
                 const SizedBox(height: 4),
                 if (reportPath != null)
                   SelectableText('Файл отчёта: ' + reportPath, style: const TextStyle(fontSize: 11)),
