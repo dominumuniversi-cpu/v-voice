@@ -702,7 +702,33 @@ class _ListenScreenState extends State<ListenScreen> {
     // Служба и контроллер меняют состояние сами — экран обязан это видеть.
     _changesSub = widget.controller.changes.listen((_) {
       if (mounted) setState(() {});
+      // Запись началась или кончилась — часы заводим или гасим здесь же.
+      _syncTicker();
     });
+    _syncTicker();
+  }
+
+  /// Часы экрана: раз в секунду подтягивают размер файла и принятое сервером.
+  ///
+  /// Их отсутствие и было настоящим «ничего не работает»: звук писался и уезжал на сервер,
+  /// а цифры на экране стояли, потому что обновлять их было некому. Обе функции ниже
+  /// существовали, но не вызывались ниоткуда.
+  void _syncTicker() {
+    final live = widget.controller.state == RecordingState.recording ||
+        widget.controller.state == RecordingState.paused;
+    if (live && _ticker == null) {
+      _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!mounted) return;
+        _refreshLocalBytes();
+        _refreshAccepted();
+      });
+      // Первое обновление сразу: ждать секунду, чтобы увидеть «0:01», незачем.
+      _refreshLocalBytes();
+      _refreshAccepted();
+    } else if (!live) {
+      _ticker?.cancel();
+      _ticker = null;
+    }
   }
 
   /// Версия сборки, журнал шагов и путь к файлу — одним окном с главного экрана.
@@ -724,7 +750,7 @@ class _ListenScreenState extends State<ListenScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                const SelectableText('Версия: 0.4.18 (40)', style: TextStyle(fontWeight: FontWeight.w600)),
+                const SelectableText('Версия: 0.4.19 (41)', style: TextStyle(fontWeight: FontWeight.w600)),
                 const SizedBox(height: 4),
                 if (reportPath != null)
                   SelectableText('Файл отчёта: ' + reportPath, style: const TextStyle(fontSize: 11)),

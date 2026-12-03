@@ -63,7 +63,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   /// Версия, известная из Dart-кода при сборке. Показывается ВСЕГДА: раньше строка
   /// появлялась только если ответил натив, и при молчании платформы человек не видел версии.
-  static const String appBuildVersion = '0.4.18 (40)';
+  static const String appBuildVersion = '0.4.19 (41)';
 
   /// Уточнение от платформы (номер сборки и дата). Пусто — платформа не ответила.
   String appVersionText = appBuildVersion;
