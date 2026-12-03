@@ -869,6 +869,12 @@ class RecordingService : Service() {
             if (sent.code <= 0 || sent.code >= 500) {
                 sent = postJson(api + "/api/v1/sessions/" + session + "/audio/append", body)
             }
+            // Отказ сервера виден в журнале: без кода «не приняли» не отличить от «не отправили».
+            if (sent.code != 200) {
+                CrashLog.step(applicationContext,
+                    "догон: кусок отклонён, ответ " + sent.code +
+                        ", отправлено " + offset + " из " + (size - header) + " байт")
+            }
             if (sent.code == 409) return false
             if (sent.code in 400..499) return true
             if (sent.code != 200) return false
@@ -1060,6 +1066,8 @@ class RecordingService : Service() {
                 // Отказ сервера с причиной (413 неверной длины, 400 негодный кусок, 507 место).
                 // Повторять тот же кусок бессмысленно, но и молчать нельзя: причина видна в шторке.
                 Log.w(TAG, "кусок не принят, код " + sent.code + " — " + sent.body.take(200))
+                CrashLog.step(applicationContext,
+                    "догон: кусок не принят, ответ " + sent.code + " — " + sent.body.take(120))
                 return
             }
             // received — это объём звука на сервере; для (теле)видимой цифры и для экрана
