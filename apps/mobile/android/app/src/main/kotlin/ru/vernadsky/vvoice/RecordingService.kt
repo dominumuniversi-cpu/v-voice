@@ -380,9 +380,23 @@ class RecordingService : Service() {
             // Куски меньше 100 мс отправлять бессмысленно: событий будет больше, чем пользы,
             // а распознаватель всё равно ждёт окно. Копим и отдаём пачкой.
             val pendingAudio = java.io.ByteArrayOutputStream()
+            var spins = 0
+            var readTotal = 0L
             while (running) {
                 val read = record.read(buf, 0, buf.size)
+                spins += 1
+                // Раз в ~2.5 секунды (буфер 1280 байт ≈ 40 мс): показываем, идёт ли звук
+                // и растёт ли файл. Без этого 58 секунд записи не отличить от 58 секунд тишины.
+                if (spins % 64 == 0) {
+                    CrashLog.step(applicationContext,
+                        "поток чтения: витков " + spins + ", прочитано " + readTotal +
+                            " байт, файл " + (currentFile?.length() ?: 0L) + " байт, last=" + read)
+                }
+                if (read <= 0) {
+                    CrashLog.step(applicationContext, "поток чтения: read вернул " + read)
+                }
                 if (read > 0) {
+                    readTotal += read
                     // Сбой записи на диск (кончилось место) не должен тихо убивать поток:
                     // иначе экран показывает «идёт запись», а файла больше нет.
                     // Пауза: звук не пишем и никуда не шлём. Микрофон продолжает читаться, поэтому
@@ -975,8 +989,18 @@ class RecordingService : Service() {
         RecordingLink.currentPath = path
         RecordingLink.session = syncSession ?: ""
         RecordingLink.offset = syncOffset
-        val api = apiBase() ?: return
-        val session = syncSession ?: openSession(api)?.also { syncSession = it } ?: return
+        val api = apiBase() ?: run {
+            CrashLog.step(applicationContext, "догон: адрес сервера не задан — отправлять некуда")
+            return
+        }
+        CrashLog.step(applicationContext, "догон: адрес сервера " + api)
+        val session = syncSession ?: openSession(api)?.also {
+            syncSession = it
+            CrashLog.step(applicationContext, "догон: сессия открыта " + it)
+        } ?: run {
+            CrashLog.step(applicationContext, "догон: сессия не открылась")
+            return
+        }
         // Только про ЭТУ сессию: принятая в прошлом сессия — не повод бросить догон новой записи.
         if (session == lastAccepted || RecordingLink.accepted(session)) { syncClosed = true; return }
         if (syncOffset <= 0L) {
