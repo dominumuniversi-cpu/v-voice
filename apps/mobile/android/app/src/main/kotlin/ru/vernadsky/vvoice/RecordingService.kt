@@ -101,6 +101,7 @@ class RecordingService : Service() {
     private var syncWanted = false
     private var syncSession: String? = null
     private var syncOffset: Long = 0
+    private var sentChunks = 0
     private var syncClosed = false
     /** Замок ожидания догона: по нему «Стоп» будит поток сразу, а не через 20 секунд. */
     private val syncLock = Object()
@@ -893,6 +894,9 @@ class RecordingService : Service() {
             size = source.length()
         }
         if (offset + header < size) return false
+        // Архив дошёл целиком — это и есть ответ на «звук ушёл или нет».
+        CrashLog.step(applicationContext,
+            "отправка архива: всё отправлено, " + (size - header) + " байт")
         val finished = postJson(api + "/api/v1/sessions/" + session + "/audio/finish", "{}")
         if (finished.code != 200 && finished.code != 409) {
             // Сервер не подтвердил закрытие — считаем, что звук не доставлен, и повторим позже.
@@ -1097,6 +1101,14 @@ class RecordingService : Service() {
             }
             syncOffset = received
             RecordingLink.offset = received
+            // Успех раньше не оставлял следа: отказ писался в журнал, а приём — нет. Из-за
+            // этого «догон: сессия открыта» была последней строкой, и казалось, что звук
+            // никуда не едет. Пишем редко: раз в десять кусков хватает, чтобы видеть поток.
+            sentChunks++
+            if (sentChunks % 10 == 1) {
+                CrashLog.step(applicationContext,
+                    "отправка: принято " + chunk.size + " байт, на сервере " + received)
+            }
             done = received
             size = source.length()
         }
