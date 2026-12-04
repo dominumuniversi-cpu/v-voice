@@ -95,6 +95,13 @@ class FakeBridge implements RecordingBridge {
   }
 
   @override
+  /// Какое состояние «служба» отдаёт на прямой вопрос. Тест может его подменить.
+  String liveState = 'recording';
+
+  @override
+  Future<String> currentState() async => liveState;
+
+  @override
   Future<void> putSyncConfig(String baseUrl, String deviceToken) async {
     syncBase = baseUrl;
     syncToken = deviceToken;

@@ -60,6 +60,10 @@ abstract class RecordingBridge {
   /// событие в этот момент экран мог пропустить, пока его самого не было на экране.
   Future<String> acceptedSession() async => '';
 
+  /// Что служба делает прямо сейчас: idle, preparing, recording, paused, stopped.
+  /// Нужно для честной сверки сразу после старта, когда событие и ответ идут вразнобой.
+  Future<String> currentState() async => '';
+
 
 }
 
@@ -181,6 +185,30 @@ class RecordingController {
 
   /// Путь к записи, которую служба довезла целиком (его же она отдала событием "saved").
   Future<String> _lastAcceptedPath() async => lastSavedPath;
+
+  /// Спросить у службы, что она делает прямо сейчас.
+  ///
+  /// Зачем: событие state=recording приходит изнутри start(), а ответ на старт — после него.
+  /// Экран мог перерисоваться по старому состоянию и откатить полученное. Прямой вопрос
+  /// у службы расставляет всё по местам, и журнал это подтверждает словами.
+  Future<String> refreshState() async {
+    try {
+      final live = await bridge.currentState();
+      if (live.isNotEmpty) {
+        final parsed = RecordingState.values.firstWhere(
+          (s) => s.name == live,
+          orElse: () => state,
+        );
+        if (parsed != state) {
+          state = parsed;
+          _changes.add('state');
+        }
+      }
+    } catch (e) {
+      // Служба не ответила: оставляем как есть, событие всё равно придёт.
+    }
+    return state.name;
+  }
 
   /// Спросить у службы, дослала ли она разговор целиком, и запомнить ответ.
   Future<String> refreshAccepted() async {

@@ -115,6 +115,16 @@ class MethodChannelBridge implements RecordingBridge {
     }
   }
 
+  /// Живое состояние службы: прямой вопрос вместо ожидания события.
+  @override
+  Future<String> currentState() async {
+    try {
+      return (await _method.invokeMethod<String>('currentState')) ?? '';
+    } catch (_) {
+      return '';
+    }
+  }
+
   @override
   Future<bool> batteryRestricted() async {
     try {

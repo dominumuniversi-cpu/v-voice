@@ -654,9 +654,20 @@ class _ListenScreenState extends State<ListenScreen> {
     } else {
       await widget.controller.noteStep('экран: адрес сервера не задан — отправка не пойдёт');
     }
-    await widget.controller.noteStep('экран: передаю старт записи');
+    await widget.controller.noteStep('старт записи');
     final outcome = await widget.controller.start();
-    await widget.controller.noteStep('экран: натив ответил: ' + outcome);
+    await widget.controller.noteStep('служба ответила: ' + outcome);
+    // Событие state=recording приходит ВНУТРИ start(), а ответ — после него. Экран мог
+    // перерисоваться по старому состоянию и откатить только что полученное. Поэтому
+    // после ответа спрашиваем службу напрямую: журнал это докажет или опровергнет.
+    if (outcome == 'ok') {
+      final live = await widget.controller.refreshState();
+      await widget.controller.noteStep('после старта служба говорит: ' + live);
+      if (mounted) {
+        setState(() {});
+        _syncTicker();
+      }
+    }
     // Ответ старта раньше выбрасывался: при отказе человек видел «ничего не произошло».
     if (outcome != 'ok' && mounted) _reportStartProblem(outcome);
   }
@@ -704,8 +715,28 @@ class _ListenScreenState extends State<ListenScreen> {
       if (mounted) setState(() {});
       // Запись началась или кончилась — часы заводим или гасим здесь же.
       _syncTicker();
+      _noteScreenState();
     });
     _syncTicker();
+  }
+
+  /// Отмечает в журнале, что экран ДЕЙСТВИТЕЛЬНО нарисовал.
+  ///
+  /// Служба может быть уверена, что пишет, а экран — стоять на «Готовлю…». Без этой
+  /// строки в журнале видно только сторону службы, и разрыв между ними не заметить.
+  String _notedScreen = '';
+  void _noteScreenState() {
+    final name = widget.controller.state.name;
+    if (name == _notedScreen) return;
+    _notedScreen = name;
+    final text = switch (widget.controller.state) {
+      RecordingState.recording => 'экран: кнопка СТОП, часы идут',
+      RecordingState.paused => 'экран: кнопка ПРОДОЛЖИТЬ, запись на паузе',
+      RecordingState.stopped => 'экран: кнопка СЛУШАЮ, запись остановлена',
+      RecordingState.preparing => 'экран: кнопка ГОТОВЛЮ',
+      _ => 'экран: кнопка СЛУШАЮ',
+    };
+    widget.controller.noteStep(text);
   }
 
   /// Часы экрана: раз в секунду подтягивают размер файла и принятое сервером.
@@ -750,7 +781,7 @@ class _ListenScreenState extends State<ListenScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                const SelectableText('Версия: 0.4.19 (41)', style: TextStyle(fontWeight: FontWeight.w600)),
+                const SelectableText('Версия: 0.4.20 (42)', style: TextStyle(fontWeight: FontWeight.w600)),
                 const SizedBox(height: 4),
                 if (reportPath != null)
                   SelectableText('Файл отчёта: ' + reportPath, style: const TextStyle(fontSize: 11)),

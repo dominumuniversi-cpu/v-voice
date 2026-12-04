@@ -69,7 +69,16 @@ class RecordingChannel(private val context: Context, messenger: BinaryMessenger)
                 // Догон звука: экран просит службу дослать накопленное (она живёт и в фоне).
                 "requestSync" -> { sendAction(RecordingService.ACTION_SYNC); result.success("ok") }
                 // Адрес сервера и ключ — службе: она досылает звук сама, даже когда экрана нет.
-                "putSyncConfig" -> {
+                // Живое состояние службы: экран спрашивает напрямую, если событие и ответ разошлись.
+            "currentState" -> {
+                val live = if (RecordingService.isRunning) {
+                    if (RecordingService.isPausedNow) "paused" else "recording"
+                } else {
+                    state
+                }
+                result.success(live)
+            }
+            "putSyncConfig" -> {
                     putSyncConfig(call.argument<String>("base_url") ?: "", call.argument<String>("token") ?: "")
                     result.success("ok")
                 }
