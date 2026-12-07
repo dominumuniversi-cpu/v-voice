@@ -369,7 +369,10 @@ async function writeLocal(recorder,bytes){
     if(bytes.length)await out.write({type:'write',position:44+off,data:bytes});
     // Заголовок правим на каждом мегабайте: файл открывается проигрывателем даже если
     // устройство умерло посреди записи.
-    await out.write({type:'write',position:0,data:new Uint8Array(wavHeader(recorder.bytes,rate))});
+    // Заголовок правим раз в 10 секунд звука: файл открывается проигрывателем и посреди записи,
+    // а лишние перезаписи на длинном разговоре — это лишняя работа на слабом компьютере.
+    if(!recorder.headAt||recorder.bytes-recorder.headAt>=64000){recorder.headAt=recorder.bytes;
+      await out.write({type:'write',position:0,data:new Uint8Array(wavHeader(recorder.bytes,rate))})}
     await out.close();
     return;
   }
@@ -416,7 +419,9 @@ function localMaker(recorder){
     pending.push(frame);pendingBytes+=frame.length;
     // Сбрасываем на диск раз в полсекунды звука: частота — настоящая (48 кГц), иначе копия
     // на устройстве отставала бы втрое по времени и «теряла» звук при вылете страницы.
-    if(pendingBytes>=(rateNow()>>1)){recorder.saving=flush();await recorder.saving}
+    // Раз в секунду: каждая запись — это открытие и закрытие файла в OPFS, и на 71 минуте
+    // их набегала тысяча с лишним. Копия от этого не страдает: сброс идёт чаще, чем раз в секунду.
+    if(pendingBytes>=rateNow()){recorder.saving=flush();await recorder.saving}
   };
 }
 // Отрезок из старого кусочного формата: ключ — смещение данных от 0, файл шёл с заголовком.
@@ -461,6 +466,10 @@ function showLivePoints(d){
 // Какая запись сейчас идёт: поток отмечает ушедшие куски в её карточке и не трогает чужие.
 let lockRec=null;
 let liveSeq=0;
+// Сколько звука может ждать отправки. При обрыве сети очередь копила минуты разговора в памяти
+// и вкладка вставала колом (случай 71 минуты). Лишнее отбрасываем, но не молча: ниже скажем.
+const LIVE_QUEUE_BYTES=16000*2*20;
+let liveQueueBytes=0, liveDropped=0;
 function queueLive(chunk){
   // Имя куска: сервер по нему узнаёт повторную отправку и не пишет звук второй раз.
   const chunkId=String(liveSession||'')+'-'+(++liveSeq);
@@ -471,32 +480,45 @@ function queueLive(chunk){
     const bytes=new Uint8Array(copy.length*2);
     for(let i=0;i<copy.length;i++){const s=Math.max(-1,Math.min(1,copy[i]));const v=s<0?s*0x8000:s*0x7fff;bytes[i*2]=v&255;bytes[i*2+1]=(v>>8)&255}
     for(let i=0;i<bytes.length;i+=8192)bin+=String.fromCharCode.apply(null,bytes.subarray(i,i+8192));
-    try{
-      const r=await fetch(server()+'/api/v1/sessions/'+liveSession+'/stream',{method:'POST',headers:headers(),
-        body:JSON.stringify({pcm_base64:btoa(bin),rate:rateNow(),chunk_id:chunkId})});
-      // Ушёл на сервер — значит есть и в карточке записи: если страница вылетит, посторонний
-      // «запись целиком на устройстве» не должен снова гнать эти же секунды кнопкой.
-      // Метку «этот звук уже на сервере» ставим ВСЕМ копиям: по ней страница понимает,
-      // сколько досылать после вылета. Для OPFS звук уже записан через saveLocal, поэтому
-      // там только счётчик — иначе те же секунды легли бы в файл второй раз (нашла приёмка).
-      if(lockRec&&lockRec.kind!=='opfs'){await appendCopy(lockRec,lockRec.streamBytes,bytes);
-        lockRec.streamBytes+=bytes.length}
-      else if(lockRec){lockRec.streamBytes+=bytes.length}
-      if(!r.ok)return;
-      const d=await r.json();
-      const t=d.text||'';
+    // Очередь не должна расти без предела: при обрыве связи она копила минуты звука в памяти,
+    // и вкладка вставала колом (случай 71 минуты). Лишнее отбрасываем и говорим об этом.
+    if(liveQueueBytes+bytes.length>LIVE_QUEUE_BYTES){
+      liveDropped++;
+      if(liveDropped===1)say('Связь с сервером не успевает. Копия на устройстве цела — после «Стоп» дошлю.',true);
+      return;
+    }
+    liveQueueBytes+=bytes.length;
+    const body=JSON.stringify({pcm_base64:btoa(bin),rate:rateNow(),chunk_id:chunkId});
+    // Куски одного звука зовутся одним именем и при повторе: сервер второй раз его не запишет.
+    const sendOnce=async(attempt)=>{
+      try{
+        const r=await fetch(server()+'/api/v1/sessions/'+liveSession+'/stream',{method:'POST',headers:headers(),body});
+        if(!r.ok)throw new Error('сервер ответил '+r.status);
+        // Ушёл на сервер — значит есть и в карточке записи: если страница вылетит, посторонний
+        // «запись целиком на устройстве» не должен снова гнать эти же секунды кнопкой.
+        if(lockRec&&lockRec.kind!=='opfs'){await appendCopy(lockRec,lockRec.streamBytes,bytes);
+          lockRec.streamBytes+=bytes.length}
+        else if(lockRec){lockRec.streamBytes+=bytes.length}
+        liveQueueBytes=Math.max(0,liveQueueBytes-bytes.length);
+        const d=await r.json();
+        const t=d.text||'';
 // Живой текст не затираем пустым ответом. Приёмка показала: на технике с автоматической
 // громкостью (телефоны, гарнитуры) блоки проседают, и сервер отвечает пустым текстом — а
 // строка на экране гасилась, и человек думал, что его не слышат, хотя разговор шёл.
 if(t && t!==liveShown){liveShown=t;$('#live').textContent=t;$('#live').className='text'}
 else if(!t && !liveShown && !wdWarned){
-  // «Слушаю…» — это «микрофон работает, говорю». Когда сторож уже сказал, что звук не идёт,
-  // эта строка его затирала через секунду, и красная тревога не успевала показаться (нашла приёмка).
   $('#live').textContent='Слушаю…';$('#live').className='muted'}
-      // Пункты, которые сервер уже нашёл по ходу разговора. Раньше они появлялись только после
-      // «Стоп»: человек вёл встречу и не видел ни задач, ни решений до самого конца.
-      showLivePoints(d);
-    }catch(e){/* связь моргнула: кусок потерян для живого текста, файл всё равно уйдёт после «Стоп» */}
+        showLivePoints(d);
+      }catch(e){
+        // Связь моргнула — кусок важен: без него в записи дырка, о которой человек узнает только
+        // после «Стоп». Повторяем до 3 раз с паузой; потерянное остаётся в копии на устройстве.
+        if(attempt<3){await sleep(600*(attempt+1));return sendOnce(attempt+1)}
+        liveQueueBytes=Math.max(0,liveQueueBytes-bytes.length);
+        liveDropped++;
+        if(liveDropped===1)say('Связь с сервером прервалась. Копия на устройстве цела — после «Стоп» дошлю.',true);
+      }
+    };
+    await sendOnce(0);
   });
 }
 // Частота, на которой живёт весь конвейер: файл, копия, сеть и разбор считают одно и то же.
@@ -622,7 +644,10 @@ async function start(){
     let frames=0;liveBuf.forEach(x=>frames+=x.length);
     // Сколько звука уже накоплено и не отправлено: на «Стоп» остаток уходит, а не теряется.
     liveFrames=frames;
-    if(frames>=rate){
+    // Кусок в 5 секунд: при 71 минуте разговора это 860 запросов вместо 4300.
+    // Тело запроса от длины не растёт (base64 всегда +33%), а число запросов и накладных
+    // расходов падает втрое — на слабой сети вкладка перестаёт захлёбываться.
+    if(frames>=rate*5){
       const merged=new Float32Array(frames);let o=0;
       liveBuf.forEach(x=>{merged.set(x,o);o+=x.length});
       liveBuf=[];
@@ -721,6 +746,16 @@ async function stop(){
       if(!r.ok) throw new Error(d.message||('код '+r.status));
       if(d.finished===false) throw new Error('приём не закрыт');
       sessionId=closing;liveShown='';uploaded=(d.received|0)>0;
+      // Сервер принял не всё — досылаем недостающее даже тогда, когда часть дошла.
+      // Раньше досылка включалась только на пустой приём, и разговор обрывался наполовину
+      // молча: человек видел «запись принята», а половины разговора в файле не было.
+      const gotSeconds=(d.received|0)/(2*((d.rate|0)||rateNow()));
+      const haveSeconds=(copyEndMs||0)/1000;
+      if(uploaded && haveSeconds>0 && gotSeconds+5<haveSeconds){
+        say('На сервере '+Math.round(gotSeconds)+' с из '+Math.round(haveSeconds)+'. Досылаю остальное…',true);
+        await resendRecording(recorder.id,closing).catch(err=>{
+          say('Дослать не удалось: '+err.message+'. Копия на устройстве цела — кнопка «На сервер».',true)});
+      }
       if(!uploaded){
         // Поток дошёл пустым: звук целиком на устройстве. Разбирать пустой приём — значит
         // показать человеку «тишину» вместо его разговора (сценарий 5 декабря). Отправляем копию.
@@ -760,7 +795,9 @@ async function saveMeta(meta){
 // Отправка кусками по 128 КБ со смещением — тот же протокол, что у Android-приложения.
 // Один огромный запрос на 295 МБ отваливался на 413; куски проходят всегда, а после обрыва
 // повтор продолжается с того места, где сервер остановился.
-const CHUNK=131072;
+// Кусок досылки. 128 КБ давали 1079 запросов на 71 минуту разговора; 512 КБ — 270.
+// Тело куска в base64 от длины не страдает, а накладные расходы падают вчетверо.
+const CHUNK=524288;
 async function readLocal(recorderId,start,length){
   // Копия кусками по времени: сначала собираем её в один поток байт, потом отдаём отрезок.
   const span=await chunkedSpan(recorderId).catch(()=>null);
@@ -899,10 +936,10 @@ async function resendRecording(recorderId,session){
   let offset=startOffset;
   // Человеку надо видеть, что досылается не сначала: «540 из 600 с» без этой оговорки похоже на зависание.
   if(startOffset>0){const perSec0=2*ourRate;say('Досылаю остаток: '+Math.round(startOffset/perSec0)+' с уже на сервере, дальше с этого места.',true)}
-  let nextMark=0;
+  let nextMark=0, startedAt=offset;
+  const where=(o)=>'прошло '+Math.round(o/(2*ourRate))+' из '+Math.round(size/(2*ourRate))+' с';
   while(offset<size){
     const piece=span&&span.parts.length?sliceParts(span.parts,offset,Math.min(CHUNK,size-offset)):await readLocal(recorderId,offset,Math.min(CHUNK,size-offset));
-    if(!piece.length)break;
     if(!piece.length)break;
     let ok=false,last=null;
     for(let attempt=0;attempt<5&&!ok;attempt++){
@@ -917,7 +954,7 @@ async function resendRecording(recorderId,session){
         last=e.message;await sleep(800*(attempt+1));
       }
     }
-    if(!ok)throw new Error('связь обрывается'+(last?' ('+last+')':'')+', копия на устройстве цела');
+    if(!ok)throw new Error('связь обрывается ('+where(offset)+(last?', '+last:'')+'). Копия на устройстве цела — нажмите «На сервер» ещё раз, передача продолжится с этого места.');
     if(offset>=nextMark){const perSec=2*ourRate;say('Передаю запись на сервер: '+Math.round(offset/perSec)+' из '+Math.round(size/perSec)+' с…');nextMark=offset+perSec*5}
   }
   const fin=await fetch(server()+'/api/v1/sessions/'+sid+'/audio/finish',{method:'POST',headers:headers(),body:'{}'});
@@ -953,7 +990,7 @@ async function loadRecordings(){
     dl.onclick=()=>holdScroll(()=>downloadRecording(r.id));
     tools.appendChild(dl);
     if(!r.uploaded){const up=document.createElement('button');up.className='small';up.textContent='На сервер';
-      up.onclick=()=>holdScroll(()=>resendRecording(r.id,null).catch(e=>say('Не передано: '+e.message+'. Копия на устройстве цела.',true)));
+      up.onclick=()=>holdScroll(()=>resendRecording(r.id,r.sessionId||null).catch(e=>say('Не передано: '+e.message+'. Копия на устройстве цела.',true)));
       tools.appendChild(up)}
     const del=document.createElement('button');del.className='danger small';del.textContent='Убрать с устройства';
     del.onclick=()=>holdScroll(()=>removeRecording(r.id));
