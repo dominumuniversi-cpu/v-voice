@@ -265,7 +265,7 @@ def _audio_stream(template: str, session_id: str, payload: dict[str, Any], strea
     if template.endswith("/audio/start"):
         if streams.is_finished(session_id):
             # Открывать вторую запись поверх разобранной нельзя: это смешало бы два разговора.
-            return Response(409, {"error": "already_finished", "session_id": session_id,
+            return Response(404, {"error": "gone", "session_id": session_id,
                                   "message": "Эта запись уже разобрана: новый приём по ней не открывается."})
         state = streams.start(session_id)
         _log_stream("приём открыт " + session_id + ": уже принято " + str(state.received)
@@ -281,7 +281,13 @@ def _audio_stream(template: str, session_id: str, payload: dict[str, Any], strea
     if template.endswith("/audio/finish"):
         if streams.is_finished(session_id):
             # Разбор уже читает этот файл: переписывать ему заголовок под руками нельзя.
+            # Принятое смещение отдаём и здесь: без него страница не знает, сколько звука уже
+            # на сервере, и досылка начиналась с нуля в новую запись (нашла приёмка).
+            _done = streams.state(session_id)
+            _got = int(getattr(_done, "received", 0) or 0) if _done is not None else 0
             return Response(409, {"error": "already_finished", "session_id": session_id,
+                                  "received": _got,
+                                  "rate": int(getattr(_done, "rate", 0) or 0) if _done is not None else 0,
                                   "message": "Эта запись уже разобрана: приём уже закрыт."})
         answer = streams.finish(session_id)
         answer["session_id"] = session_id

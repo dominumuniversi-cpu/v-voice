@@ -367,12 +367,9 @@ async function writeLocal(recorder,bytes){
     // число позиции: файл копии оставался в 7 байт вместо часов звука (нашла приёмка).
     if(f.size===0)await out.write({type:'write',position:0,data:new Uint8Array(wavHeader(0,rate))});
     if(bytes.length)await out.write({type:'write',position:44+off,data:bytes});
-    // Заголовок правим на каждом мегабайте: файл открывается проигрывателем даже если
-    // устройство умерло посреди записи.
-    // Заголовок правим раз в 10 секунд звука: файл открывается проигрывателем и посреди записи,
-    // а лишние перезаписи на длинном разговоре — это лишняя работа на слабом компьютере.
-    if(!recorder.headAt||recorder.bytes-recorder.headAt>=64000){recorder.headAt=recorder.bytes;
-      await out.write({type:'write',position:0,data:new Uint8Array(wavHeader(recorder.bytes,rate))})}
+    // Длину в заголовке правим КАЖДЫЙ раз: иначе файл открывается проигрывателем с отставшей
+    // длиной, и последние секунды разговора не слышны (нашла приёмка). Это две записи раз в секунду.
+    await out.write({type:'write',position:0,data:new Uint8Array(wavHeader(recorder.bytes,rate))});
     await out.close();
     return;
   }
@@ -685,6 +682,14 @@ async function start(){
       say('Стенд не принимает поток: '+refusing+'. Запись идёт на устройстве — после «Стоп» нажмите «На сервер».',true);
     }
   }
+  // Адрес приёма кладём в карточку записи сразу, как только сервер его открыл.
+  // Раньше он записывался только после удачной передачи: если связь рвалась посреди разговора,
+  // кнопка «На сервер» первым нажатием не знала адреса и заводила ВТОРУЮ сессию —
+  // так появились записи-осколки (нашла приёмка раунда 14).
+  if(liveSession&&recorder){
+    recorder.streamSid=liveSession;
+    saveMeta({id:recorder.id,streamSid:liveSession}).catch(()=>{});
+  }
   if(liveSession)say('Слушаю. Говорите — текст появится прямо во время разговора. Копия пишется на устройство.');
   tick=setInterval(()=>{$('#timer').textContent=fmt(recordedMs())},250);
   // Сторож ищет пропажу звука: он покажет правду и будет виден на телефоне.
@@ -770,6 +775,11 @@ async function stop(){
       say('Поток оборвался ('+e.message+'). Досылаю запись с устройства на сервер…',true);
       uploaded=await resendRecording(recorder.id,closing).then(()=>true).catch(err=>{say('Дослать не удалось: '+err.message+'. Копия лежит на устройстве — нажмите «На сервер».',true);return false});
     }
+  }else if(liveSession&&media!==undefined){
+    // Приём уже был открыт, но закрыть его не удалось (или закрыл не полностью).
+    // Досылаем в ТОТ ЖЕ приём: сервер сам скажет принятое смещение, и звук встанет на место,
+    // а не в новую запись с начала (нашла приёмка раунда 14).
+    uploaded=await resendRecording(recorder.id,liveSession).then(()=>true).catch(err=>{say('Поток оборвался ('+err.message+'). Копия на устройстве цела — нажмите «На сервер».',true);return false});
   }else{
     // Потока не было вовсе (нет связи или отказал вход): отдаём с устройства, кусками.
     uploaded=await resendRecording(recorder.id,null).then(()=>true).catch(err=>{say('На сервер не передано: '+err.message+'. Копия на устройстве цела — кнопка «На сервер».',true);return false});
@@ -912,7 +922,11 @@ async function resendRecording(recorderId,session){
   if(!size)throw new Error('на устройстве нет звука');
   // Запись целиком в старом кусочном формате: читаем из кусков, файла OPFS нет.
   const legacy=!span||!span.parts.length;
-  let sid=session;
+  const recs0=await recMeta();
+  const card0=recs0.find(x=>x.id===recorderId)||{};
+  // Адрес приёма из карточки главнее аргумента: карточка переживает перезагрузку страницы,
+  // а аргумент теряется вместе с переменной. Иначе досылка шла в новую сессию.
+  let sid=card0.streamSid||session;
   if(!sid){
     const r=await fetch(server()+'/api/v1/sessions/open',{method:'POST',headers:headers(),body:'{}'});
     const d=await r.json().catch(()=>({}));
@@ -922,7 +936,13 @@ async function resendRecording(recorderId,session){
   // Позиция потока: если сессия уже приняла часть, сервер скажет сколько — досылаем с этого места.
   const st=await fetch(server()+'/api/v1/sessions/'+sid+'/audio/start',{method:'POST',headers:headers(),body:JSON.stringify({offset:0})});
   const sd=await st.json().catch(()=>({}));
-  if(!st.ok)throw new Error(sd.message||('сервер отказал, код '+st.status));
+  if(!st.ok){
+    // Сервер назвал, сколько уже принял, — значит адрес живой, и досылать надо туда же.
+    // Отказ без такого числа (404) — адреса нет: только тогда заводим новую запись.
+    if(!(sd.received>=0&&sd.received!==undefined&&st.status===409)){
+      throw new Error(sd.message||('сервер отказал, код '+st.status));
+    }
+  }
   // Частота записи из карточки: сервер объявит файл ею, иначе разговор будет «втрое короче».
   const recs=await recMeta();
   // Частота досылки — та, на которой сервер УЖЕ принял начало записи. Своя карточка хранит

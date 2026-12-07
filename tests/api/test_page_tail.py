@@ -66,6 +66,24 @@ class PageTailFlushTest(unittest.TestCase):
         self.assertIn("type:'write',position:44+off", block, "звук не пишется объектом с позицией")
         self.assertIn("type:'write',position:0", block, "заголовок не пишется объектом")
 
+    def test_resend_keeps_stream_session(self) -> None:
+        """Досылка берёт адрес приёма из карточки записи, а не открывает новую сессию.
+
+        Приёмка раунда 14: если /sessions/open не ответил, адрес приёма нигде не сохранялся,
+        и «На сервер» первым нажатием заводила ВТОРУЮ сессию — так появились записи-осколки.
+        """
+        self.assertIn("recorder.streamSid=liveSession", self.page, "адрес приёма не кладётся в карточку сразу")
+        self.assertIn("let sid=card0.streamSid||session;", self.page, "досылка не смотрит в карточку")
+
+    def test_copy_header_is_current(self) -> None:
+        """Длина в заголовке копии правится на каждом сбросе.
+
+        Приёмка: заголовок отставал на 10 секунд, и проигрыватель обрезал конец записи.
+        """
+        block = self.page[self.page.index("async function writeLocal("):]
+        block = block[:block.index("async function idbPut") if "async function idbPut" in block else block.index("// IndexedDB без библиотек")]
+        self.assertIn("wavHeader(recorder.bytes,rate)", block, "длина копии не проставляется")
+        self.assertNotIn("headAt", block, "заголовок правится не каждый раз")
     def test_note_is_defined(self) -> None:
         """note() вызывается — значит, обязана быть объявлена."""
         self.assertTrue(re.search(r"function note\s*\(", self.page), "note() не объявлена")
