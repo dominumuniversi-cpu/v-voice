@@ -167,19 +167,15 @@ def _put_on_disk(holder: Any, session_id: str, pcm: bytes, rate: int = 0) -> boo
         if callable(append) and inspect.signature(append).parameters.get('offset') is not None:
             # Накопитель потока: у него append(session_id, pcm, offset) и растёт по offset.
             state = start(session_id) if callable(start) else None
-            # Смещение берётся из шкалы НАКОПИТЕЛЯ (offset в ответе приёма), а не из размера
-            # файла: при смене частоты файл начинается заново, и received падает до нуля.
-            # С расчётом по received живые куски после смены попадали в «повтор» и терялись —
-            # это и есть жалоба «15 минут превратились в 5» на живом потоке.
-            # Смещение — из смещения накопителя, а при его отсутствии (страница шлёт
-            # куски без /audio/start) — из фактического размера файла текущей части.
-            # Без второго слагаемого такой поток клал куски поверх друг друга и терял звук.
-            shown = state.next_off if state is not None and state.next_off else 0
-            if not shown and state is not None:
-                try:
-                    shown = max(0, state.path.stat().st_size - 44)
-                except OSError:
-                    shown = 0
+            # Смещение — начало текущей части плюс уже записанное в ней. После смены частоты
+            # файл начинается заново, и его размер сам по себе шкалу телефона не повторяет:
+            # с ним куски новой части падали в «уже записано» и разговор терялся (нашла приёмка).
+            try:
+                size = max(0, state.path.stat().st_size - 44) if state is not None else 0
+            except OSError:
+                size = 0
+            part = int(getattr(state, 'base', 0) or 0) if state is not None else 0
+            shown = part + size
             # Частота, если накопитель её знает: без неё файл объявит 16 кГц, а звук будет 48 —
             # и разговор на 15 минут окажется «на 5».
             if rate > 0:
