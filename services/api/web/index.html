@@ -937,7 +937,7 @@ async function resendOnce(recorderId,session){  if(!ENTERED||!token()){gate(true
   let sid=card0.streamSid||session;
   // Запись уже передавали, а сервер её не знает: значит разговор уже на сервере (или удалён там).
   // Молча открывать второй приём — это две копии одного разговора (нашла приёмка раунда 14).
-  if(sid&&card0.uploaded){
+  if(card0.uploaded){
     throw new Error('эта запись уже передана на сервер — второй копии не делаю');
   }
   if(!sid){
@@ -950,10 +950,13 @@ async function resendOnce(recorderId,session){  if(!ENTERED||!token()){gate(true
   const st=await fetch(server()+'/api/v1/sessions/'+sid+'/audio/start',{method:'POST',headers:headers(),body:JSON.stringify({offset:0})});
   const sd=await st.json().catch(()=>({}));
   if(!st.ok){
-    // Сервер назвал, сколько уже принял, — значит адрес живой, и досылать надо туда же.
-    // Отказ без такого числа (404) — адреса нет: только тогда заводим новую запись.
-    if(!(sd.received>=0&&sd.received!==undefined&&st.status===409)){
-      throw new Error(sd.message||('сервер отказал, код '+st.status));
+    // Новый приём заводим ТОЛЬКО когда сервер прямо сказал «нет такого» (404/410).
+    // Раньше любой отказ — сеть недоступна, пустой ответ — считался «адрес мёртв», и одно
+    // нажатие «На сервер» открывало ВТОРОЙ приём: две побайтно одинаковые копии разговора
+    // (нашла приёмка раунда 14). Отказ 409 «уже закрыт» — адрес живой, досылаем туда же.
+    if(st.status!==404&&st.status!==410){
+      if(st.status===409&&sd.received!==undefined){/* адрес живой: досылка продолжится */}
+      else throw new Error(sd.message||('сервер отказал, код '+st.status));
     }
   }
   // Частота записи из карточки: сервер объявит файл ею, иначе разговор будет «втрое короче».

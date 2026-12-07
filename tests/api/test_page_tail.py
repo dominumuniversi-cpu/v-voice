@@ -96,6 +96,14 @@ class PageTailFlushTest(unittest.TestCase):
     def test_no_duplicate_when_already_uploaded(self) -> None:
         """Запись, которую уже передавали, не заводит на сервере вторую копию."""
         self.assertIn("card0.uploaded", self.page, "нет защиты от второй копии разговора")
+    def test_new_receive_only_on_gone(self) -> None:
+        """Новый приём открывается только по 404/410, а не по любому отказу.
+
+        Приёмка раунда 14: сеть недоступна — ответ пустой, условие «адрес мёртв» сработало,
+        и одно нажатие «На сервер» создало вторую копию того же разговора.
+        """
+        self.assertIn("st.status!==404&&st.status!==410", self.page, "новый приём заводится по любому отказу")
+        self.assertNotIn("sd.received>=0&&sd.received!==undefined&&st.status===409", self.page)
     def test_note_is_defined(self) -> None:
         """note() вызывается — значит, обязана быть объявлена."""
         self.assertTrue(re.search(r"function note\s*\(", self.page), "note() не объявлена")
