@@ -914,8 +914,16 @@ async function appendCopy(recorder,atMs,bytes){
 function b64(bytes){let bin='';const STEP=0x8000;for(let i=0;i<bytes.length;i+=STEP)bin+=String.fromCharCode.apply(null,bytes.subarray(i,i+STEP));return btoa(bin)}
 const sleep=(ms)=>new Promise(x=>setTimeout(x,ms));
 // Возвращает номер сессии на сервере или бросает с причиной, которую человек поймёт.
+// Идёт ли уже передача этой записи. Второй таб или устаревшая кнопка не должны слать её
+// параллельно: оба видят «ещё не передано» и оба открывают приём (нашла приёмка раунда 14).
+const UPLOADING=new Set();
 async function resendRecording(recorderId,session){
-  if(!ENTERED||!token()){gate(true);throw new Error('нет входа по ключу')}
+  if(UPLOADING.has(recorderId))throw new Error('эта запись уже передаётся — подождите');
+  UPLOADING.add(recorderId);
+  try{return await resendOnce(recorderId,session)}
+  finally{UPLOADING.delete(recorderId)}
+}
+async function resendOnce(recorderId,session){  if(!ENTERED||!token()){gate(true);throw new Error('нет входа по ключу')}
   // Копия кусками по времени (браузер без OPFS): длина и чтение — из частей, а не из файла.
   const span=await chunkedSpan(recorderId).catch(()=>(null));
   const size=span&&span.parts.length?Math.round(span.ms*2):await localSize(recorderId);
@@ -927,6 +935,11 @@ async function resendRecording(recorderId,session){
   // Адрес приёма из карточки главнее аргумента: карточка переживает перезагрузку страницы,
   // а аргумент теряется вместе с переменной. Иначе досылка шла в новую сессию.
   let sid=card0.streamSid||session;
+  // Запись уже передавали, а сервер её не знает: значит разговор уже на сервере (или удалён там).
+  // Молча открывать второй приём — это две копии одного разговора (нашла приёмка раунда 14).
+  if(sid&&card0.uploaded){
+    throw new Error('эта запись уже передана на сервер — второй копии не делаю');
+  }
   if(!sid){
     const r=await fetch(server()+'/api/v1/sessions/open',{method:'POST',headers:headers(),body:'{}'});
     const d=await r.json().catch(()=>({}));
@@ -962,7 +975,7 @@ async function resendRecording(recorderId,session){
     const piece=span&&span.parts.length?sliceParts(span.parts,offset,Math.min(CHUNK,size-offset)):await readLocal(recorderId,offset,Math.min(CHUNK,size-offset));
     if(!piece.length)break;
     let ok=false,last=null;
-    for(let attempt=0;attempt<5&&!ok;attempt++){
+    for(let attempt=0;attempt<8&&!ok;attempt++){
       try{
         const r=await fetch(server()+'/api/v1/sessions/'+sid+'/audio/append',{method:'POST',headers:headers(),
           body:JSON.stringify({offset:offset,pcm_base64:b64(piece),rate:sentRate})});
@@ -971,7 +984,7 @@ async function resendRecording(recorderId,session){
         else{const d=await r.json().catch(()=>({}));throw new Error(d.message||('сервер отказал, код '+r.status))}
       }catch(e){
         if(/сервер отказал/.test(String(e.message||'')))throw e;
-        last=e.message;await sleep(800*(attempt+1));
+        last=e.message;await sleep(Math.min(8000,800*(attempt+1)));
       }
     }
     if(!ok)throw new Error('связь обрывается ('+where(offset)+(last?', '+last:'')+'). Копия на устройстве цела — нажмите «На сервер» ещё раз, передача продолжится с этого места.');

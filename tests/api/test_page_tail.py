@@ -84,6 +84,18 @@ class PageTailFlushTest(unittest.TestCase):
         block = block[:block.index("async function idbPut") if "async function idbPut" in block else block.index("// IndexedDB без библиотек")]
         self.assertIn("wavHeader(recorder.bytes,rate)", block, "длина копии не проставляется")
         self.assertNotIn("headAt", block, "заголовок правится не каждый раз")
+    def test_resend_is_locked(self) -> None:
+        """Две досылки одной записи не идут одновременно.
+
+        Приёмка раунда 14: второй таб или устаревшая кнопка запускали передачу параллельно,
+        обе видели карточку «ещё не передано» и обе открывали приём — две копии разговора.
+        """
+        self.assertIn("if(UPLOADING.has(recorderId))", self.page, "нет замка на досылку")
+        self.assertIn("finally{UPLOADING.delete(recorderId)}", self.page, "замок не снимается при ошибке")
+
+    def test_no_duplicate_when_already_uploaded(self) -> None:
+        """Запись, которую уже передавали, не заводит на сервере вторую копию."""
+        self.assertIn("card0.uploaded", self.page, "нет защиты от второй копии разговора")
     def test_note_is_defined(self) -> None:
         """note() вызывается — значит, обязана быть объявлена."""
         self.assertTrue(re.search(r"function note\s*\(", self.page), "note() не объявлена")
