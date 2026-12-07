@@ -341,16 +341,12 @@ class AudioStreams:
             # частей сдвинется и при склейке куски встанут не по порядку.
             kept_rates = {self._header_rate(self.root / name) for name in previous}
             if previous and rate in kept_rates and rate != file_rate:
-                # Телефон вернулся к частоте уже отложенной части: её звук сохранён в .prevN,
                 # второй раз его не пишем и новую часть не начинаем (сдвинулась бы нумерация).
                 state.dropped += len(pcm)
                 return self._answer(state, written=0, gap=0)
-                state.dropped += len(pcm)
-                return self._answer(state, written=0, gap=0)
             self._keep_previous(state)
-            self._fix_rate(state, rate)
+            state.next_off = offset
             state.base = offset
-            state.next_off = 0
             state.part_rate = rate
             state.kept_prev = True
             state.opened = True
@@ -406,7 +402,7 @@ class AudioStreams:
         # Состояние ведём по НАСТОЯЩЕМУ размеру файла, а не по сумме кусков.
         state.received = max(0, state.path.stat().st_size - HEADER_SIZE)
         # Принятое смещение двигаем по факту: оно и отличает повтор от продолжения.
-        state.next_off = max(state.next_off, local + len(pcm))
+        state.next_off = max(state.next_off, state.base + local + len(pcm))
         self._save_mark(state)
         # Заголовок догоняет размер по ходу записи: живое распознавание читает файл с диска.
         self._refresh_header(session_id, state, state.received)
@@ -574,10 +570,9 @@ class AudioStreams:
         state.kept_prev = bool(payload.get("kept"))
         state.parts_made = int(payload.get("parts") or 0)
         state.part_rate = int(payload.get("rate") or 0)
-        try:
-            state.next_off = int(payload.get("next_off") or 0)
-        except (TypeError, ValueError):
-            state.next_off = 0
+        # Смещение приёма из метки не восстанавливаем: оно принадлежит шкале уже отложенной
+        # части. Иначе после смены частоты живой поток получал старое смещение, куски попадали
+        # в «повтор» и разговор терялся молча (нашла приёмка релиза).
 
     def _save_mark(self, state: StreamState) -> None:
         """Запоминает на диске, что прежняя часть отложена и до какого смещения.
@@ -645,6 +640,7 @@ class AudioStreams:
                 "finished": True,
                 "received": state.received,
                 "seconds": round(state.received / (2.0 * (state.rate or RATE)), 1),
+                "rate": int(state.rate or self._header_rate(state.path) or RATE),
                 "gaps": state.gaps,
                 "gap_bytes": state.gap_bytes,
                 "repeated_bytes": state.dropped,
