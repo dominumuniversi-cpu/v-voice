@@ -20,6 +20,18 @@ from dataclasses import dataclass, field
 from typing import Any
 
 
+def _live_file_factory(recognizer: Any, session_id: str) -> Any:
+    """Фабрика распознавания для живого куска: с путём, чтобы вернулся тот, кто читает файл.
+
+    Фабрика сервера собрана на пустом пути и отдаёт распознавателя, который кусок из запроса
+    принимает, а файл не читает. Живой маршрут звал именно её: звук ложился в файл, а текст
+    оставался пустым. Путь сессии подсказывает серверу, что распознавание своё, а не облачное.
+    """
+    if not callable(recognizer):  # сервер уже собрал готовый распознаватель
+        return recognizer
+    return recognizer('%s.wav' % session_id)
+
+
 def _log_stream(message: str) -> None:
     """Строка журнала о приёме звука кусками. Одна печать, чтобы формат не разъезжался.
 
@@ -259,8 +271,12 @@ def _audio_stream(template: str, session_id: str, payload: dict[str, Any], strea
         _log_stream("приём открыт " + session_id + ": уже принято " + str(state.received)
                     + " байт, дыр " + str(state.gaps))
         return Response(200, {"session_id": session_id, "offset": state.received,
+                              "rate": state.rate or streams.rate_of(session_id),
                               "ready": True, "free_bytes": streams.free_bytes(),
-                              "hours_left": streams.hours_left()})
+                              "hours_left": streams.hours_left(),
+                              # Отложенные части: телефон и человек должны знать, что разговор
+                              # целиком лежит не в одном файле (нашла приёмка).
+                              "previous_parts": streams.previous_parts(session_id)})
 
     if template.endswith("/audio/finish"):
         if streams.is_finished(session_id):
@@ -269,7 +285,8 @@ def _audio_stream(template: str, session_id: str, payload: dict[str, Any], strea
                                   "message": "Эта запись уже разобрана: приём уже закрыт."})
         answer = streams.finish(session_id)
         answer["session_id"] = session_id
-        seconds = int((answer.get("received") or 0) // 32000)
+        _rate = int(answer.get("rate") or 16000) or 16000
+        seconds = int((answer.get("received") or 0) // (2 * _rate))
         _log_stream("приём закрыт " + session_id + ": звука " + str(seconds) + " с, дыр "
                     + str(answer.get("gaps")) + ", потеряно " + str(answer.get("gap_bytes"))
                     + " байт, повторов " + str(answer.get("repeated_bytes")))
@@ -286,6 +303,8 @@ def _audio_stream(template: str, session_id: str, payload: dict[str, Any], strea
         return _bad_request("Пустой кусок звука")
     # Заголовок WAV есть — раскрываем его: телефон может прислать и так, и голым звуком.
     # Всё, что не сходится с нашим форматом, отклоняется: мусор в файле потом выдал бы себя за речь.
+    # Лишняя частота — не повод отказать: файл останется играбельным, если её объявить.
+    chunk_rate = 0
     if pcm[:4] == b"RIFF" and pcm[8:12] == b"WAVE":
         try:
             header = read_wav(pcm)
@@ -293,10 +312,21 @@ def _audio_stream(template: str, session_id: str, payload: dict[str, Any], strea
             return _bad_request("Кусок не годится: " + str(exc))
         if header.channels != 1 or header.width * 8 != 16:
             return _bad_request("Нужен PCM 16 бит, один канал")
+        # Поле называется sample_rate: с 'rate' частота куска всегда была 0, и файл объявлял
+        # 16 кГц у записи с 48 кГц — разговор выходил втрое длиннее (нашла приёмка).
+        chunk_rate = int(getattr(header, 'sample_rate', 0) or 0)
         body = header.pcm
     else:
-        # Голый PCM 16 бит: заголовка нет, формат задан протоколом.
+        # Голый PCM 16 бит: заголовка нет, и частоту телефон обязан назвать сам — иначе файл
+        # объявит 16 кГц и запись с 48 кГц выйдет втрое короче разговора.
         body = pcm
+        raw_rate = payload.get("rate", 0)
+        try:
+            chunk_rate = int(raw_rate or 0)
+        except (TypeError, ValueError):
+            return _bad_request("rate должен быть числом герц")
+        if chunk_rate and not 8000 <= chunk_rate <= 192000:
+            return _bad_request("rate вне разумных пределов записи")
     if not body:
         return _bad_request("В куске нет звука: только заголовок WAV")
     raw_offset = payload.get("offset", 0)
@@ -317,7 +347,7 @@ def _audio_stream(template: str, session_id: str, payload: dict[str, Any], strea
                                          "Освободите место — запись на телефоне цела.",
                               "free_bytes": free, "offset": streams.start(session_id).received})
     try:
-        answer = streams.append(session_id, body, offset)
+        answer = streams.append(session_id, body, offset, rate=chunk_rate or 0)
     except StreamClosed as exc:
         _log_stream("отказ " + session_id + ": приём уже закрыт, кусок с offset " + str(offset)
                     + " не принят")
@@ -363,6 +393,10 @@ def handle(method: str, path: str, raw_body: str = "", *, sender: Any = None,
            llm_env: str = '',
            streams: Any = None) -> Response:
     """Единственная точка входа: метод, путь, тело. Никаких глобальных состояний."""
+    # Ветки ниже сравнивают path с шаблоном целиком: со строкой запроса (/health?x=1) ни одно
+    # сравнение не совпадало, и функция возвращала None — соединение рвалось без ответа, а nginx
+    # показывал 502. Путь от строки запроса чистим здесь, один раз, до всех сравнений.
+    path = path.split('?', 1)[0]
     template, param = _route(path)
     allowed = ROUTES.get(template) if template else None
     if allowed is None:
@@ -440,6 +474,16 @@ def handle(method: str, path: str, raw_body: str = "", *, sender: Any = None,
                 if refusal and isinstance(live.get("asr"), dict):
                     live["asr"]["ready"] = False
                     live["asr"]["refusal"] = refusal
+            # Служба речи могла только что отказать (ключ отозван, лимит): тогда честнее сказать
+            # это рядом с «готово», чем показывать зелёный свет при пустом тексте.
+            try:
+                from .providers.cloud_asr import last_asr_refusal as _asr_last
+                _why = _asr_last()
+            except Exception:  # noqa: BLE001 — отчёт о здоровье не должен падать из-за этого
+                _why = ''
+            if _why and isinstance(live.get("asr"), dict):
+                live["asr"]["ready"] = False
+                live["asr"]["refusal"] = _why
             return Response(200, {"status": "ok", "service": "v-voice", "version": "1",
                                   "settings": live, "storage": _storage_summary(settings)})
         if path == "/api/v1/presets":
@@ -605,6 +649,14 @@ def handle(method: str, path: str, raw_body: str = "", *, sender: Any = None,
         return Response(200, body)
 
     if template == "/api/v1/sessions/{session_id}/analyze":
+        # Готовый разбор отдаём ДО проверки модели: он уже посчитан, ждать и платить нечего.
+        # Раньше при выпавшей модели готовый разбор был недоступен — человек оставался ни с чем.
+        _ready = digests.load(param) if digests is not None else None
+        if _ready is not None and store is not None and store.find(param) is not None:
+            # Разбор взят из хранилища: ни распознавание, ни модель не работали — значит 0 ₽.
+            body = dict(_ready, cached=True, message="Эта запись уже разобрана: показываю готовый разбор.",
+                        cost_rub=0.0)
+            return Response(200, _with_cost(body, asr_price_per_hour, budget_per_meeting))
         if recognizer is None or call_llm is None:
             return Response(503, {"error": "pipeline_unavailable",
                                   "message": "Сервер не настроен запускать разбор."})
@@ -649,6 +701,16 @@ def handle(method: str, path: str, raw_body: str = "", *, sender: Any = None,
         return Response(200, {"accepted": added, "text": state.live.display_text()})
 
     if template == "/api/v1/sessions/{session_id}/stream":
+        # Проверка токена без звука: браузер спрашивает сервер сразу после «Слушаю», примет ли
+        # он поток. Иначе человек узнаёт об отказе только на «Стоп» — так 5 декабря пропали
+        # 154 минуты, которые записались на устройство и никуда не ушли.
+        if payload.get("probe") is True:
+            received = 0
+            if streams is not None and hasattr(streams, "state"):
+                _st = streams.state(param)
+                received = int(getattr(_st, "received", 0) or 0) if _st is not None else 0
+            return Response(200, {"ok": True, "session_id": param, "received": received,
+                                  "accepting": True})
         if recognizer is None:
             return Response(503, {"error": "pipeline_unavailable",
                                   "message": "Сервер не настроен распознавать на лету."})
@@ -662,7 +724,48 @@ def handle(method: str, path: str, raw_body: str = "", *, sender: Any = None,
         if live_sessions is None:
             return Response(503, {"error": "pipeline_unavailable",
                                   "message": "Сервер не хранит состояние живого потока."})
-        code, body = push_chunk(live_sessions, param, pcm, provider_factory=recognizer, gate=gate)
+        try:
+            # Всё под одним замком сессии (он рекурсивный): звук ложится в файл, а распознавание
+            # тут же читает этот файл — читать его наполовину записанным нельзя.
+            _guard = live_sessions.lock_for(param) if hasattr(live_sessions, 'lock_for') else None
+            if _guard is not None:
+                _guard.acquire()
+            # Частоту куска передаём в накопитель: телефон пишет в своей, обычно 48 кГц, и файл
+            # обязан объявить её. Иначе разговор на 15 минут лежит в файле как 5.
+            _rate = int(payload.get('rate') or 0)
+            # Идентификатор куска от клиента: по нему сервер узнаёт повторную отправку того же
+            # куска и не пишет его второй раз. Без него всё работает как раньше.
+            _chunk = payload.get('chunk_id')
+            _chunk = str(_chunk)[:64] if isinstance(_chunk, str) else ''
+            try:
+                code, body = push_chunk(live_sessions, param, pcm, provider_factory=recognizer,
+                                        gate=gate, store=store, streams=streams, rate=_rate,
+                                        chunk_id=_chunk)
+            except TypeError:
+                # Старый накопитель без частоты: живой поток важнее этого поля.
+                code, body = push_chunk(live_sessions, param, pcm, provider_factory=recognizer,
+                                        gate=gate, store=store, streams=streams)
+            finally:
+                if _guard is not None:
+                    _guard.release()
+        except Exception as exc:  # сбой распознавания не должен заслонять уже услышанное
+            import traceback
+            traceback.print_exc()
+            return Response(502, {"error": "stream_failed", "message": str(exc),
+                                  "text": ""})
+        # Разбор по ходу разговора. Раньше он был только по «Стоп», то есть через час после
+        # первых слов. Модуль сам решает, накопилось ли достаточно нового текста, и не чаще
+        # раза в минуту: частые вызовы модели на длинной встрече стоят как сто встреч.
+        try:
+            state = live_sessions.peek(param)
+            if state is not None and call_llm is not None:
+                from .live_digest import maybe_update
+                maybe_update(state, call_llm=call_llm)
+                digest = getattr(state, 'live_digest', None)
+                if digest is not None and body.get('items') is None:
+                    body = dict(body, items=digest.items, summary=digest.summary)
+        except Exception as exc:  # разбор не должен ронять живой текст
+            _log_stream('разбор по ходу не удался ' + param + ': ' + str(exc))
         return Response(code, body)
 
     if method.upper() == "DELETE" and template == "/api/v1/sessions/{session_id}":

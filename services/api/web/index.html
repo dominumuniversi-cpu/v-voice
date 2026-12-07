@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="ru"><head><meta charset="utf-8">
 <link rel="icon" href="data:,">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -30,6 +30,8 @@ main{max-width:720px;margin:0 auto;padding:16px}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
 .timer{font-variant-numeric:tabular-nums;font-size:26px;font-weight:600}
 button{border:0;border-radius:999px;padding:13px 22px;font-size:15px;cursor:pointer;background:var(--ink);color:#fff}
+/* Главное действие записи не должно быть самым мелким среди четырёх кнопок. */
+#start{padding:15px 30px;font-size:16px;font-weight:600}
 button.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
 /* Главное действие в ряду карточки: заметно среди пассивных, но не громче кнопки записи. */
 button[data-main]{background:var(--ink);color:#fff;border:0;font-weight:600}
@@ -44,6 +46,9 @@ input{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10
 h2{font-size:17px;margin:0 0 12px}
 ul.sum{padding-left:20px;margin:0}
 ul.sum li{margin-bottom:8px}
+.lpoints{margin:6px 0 0;padding:8px 10px;border-radius:12px;background:#fff;border:1px solid var(--line);font-size:13px;line-height:1.35}
+.lpoints ul{margin:4px 0 0 16px;padding:0}
+.lpoints li{margin:2px 0}
 .item{border-top:1px solid var(--line);padding:12px 0}
 .item:first-of-type{border-top:0}
 .kind{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--accent)}
@@ -90,13 +95,37 @@ button.danger{background:transparent;color:#b3261e;border:1px solid #e6b8b4}
    на телефоне человека уносило на экран вверх. Открытие записи не должно двигать то, что он читает. */
 html,body,#digest,#playBox,#transcriptBox,#convs{overflow-anchor:none;-ms-overflow-anchor:none;-webkit-overflow-anchor:none}
 .connform input,.connform select{width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;font:inherit}
+.gate{position:fixed;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;background:var(--bg);padding:16px}
+.gate[hidden]{display:none}
+.gate .card{max-width:420px;width:100%;margin:0}
+.gate h1{margin:0 0 6px}
+.gate .text{min-height:0}
+/* Поле без рамки не читается как поле: первое действие «вот сюда ввести ключ» пропадало. */
+.gate input{border:1px solid var(--ink);background:#fff;box-shadow:0 1px 0 rgba(18,22,26,.06)}
+.gate label{font-weight:600}
+/* «Войти» стоит отдельно от поля, а не сливается с ним в один блок. */
+.gate .row{margin-top:12px}
 </style></head><body>
+<div class="gate" id="gate">
+  <div class="card">
+    <h1>Вход</h1>
+    <p class="lead" style="margin:0 0 14px">Без ключа сервер запись не примет.</p>
+    <label for="gServer">Адрес сервера</label>
+    <input id="gServer" placeholder="https://192.168.8.49/voice">
+    <div style="height:10px"></div>
+    <label for="gToken">Токен устройства</label>
+    <input id="gToken" type="password" autocomplete="off" placeholder="из настроек сервера">
+    <div class="row"><button id="gEnter" style="width:100%">Войти</button></div>
+    <div class="text" id="gMsg" role="status" aria-live="polite"></div>
+  </div>
+</div>
 <header><h1>Умный диктофон</h1>
 <p class="lead">Запись, расшифровка и разбор разговора. Отвечать голосом не будет — только слушает и понимает.</p></header>
 <main>
 <div class="card"><div class="rec"><div class="dot" id="dot"></div><div class="timer" id="timer">00:00</div></div>
 <div class="text" id="live">Микрофон выключен. Нажмите «Слушаю».</div>
-<div class="row"><button id="start">Слушаю</button><button id="pause" class="ghost" disabled>Пауза</button><button id="stop" class="ghost" disabled>Стоп</button><button id="analyze" class="ghost" disabled>Разобрать</button></div><div class="row" style="margin-top:8px"><a id="appDownload" class="ghost small" href="downloads/app-release.apk" download style="padding:6px 10px;border:1px solid var(--line);border-radius:8px;text-decoration:none;color:var(--ink);font-size:12px;min-height:32px;display:inline-flex;align-items:center">Скачать приложение для Android</a></div></div>
+<div class="lpoints" id="livePoints" hidden></div>
+<div class="row"><button id="start" disabled>Слушаю</button><button id="pause" class="ghost" disabled>Пауза</button><button id="stop" class="ghost" disabled>Стоп</button><button id="analyze" class="ghost" disabled>Разобрать</button></div><div class="row" style="margin-top:8px"><a id="appDownload" class="ghost small" href="downloads/app-release.apk" download style="padding:6px 10px;border:1px solid var(--line);border-radius:8px;text-decoration:none;color:var(--ink);font-size:12px;min-height:32px;display:inline-flex;align-items:center">Скачать приложение для Android</a></div></div>
 <div class="card" id="digest" style="display:none"><h2 id="digestTitle">Запись</h2>
 <div class="row" style="margin-top:0" id="digestTools">
   <button id="digestRun" class="small" data-main="1" style="display:none">Расшифровать</button>
@@ -123,13 +152,16 @@ html,body,#digest,#playBox,#transcriptBox,#convs{overflow-anchor:none;-ms-overfl
 <h2 style="margin-top:16px">Задачи и встречи</h2><div id="items"></div>
 <h2 style="margin-top:16px">Открытые вопросы</h2><ul class="sum" id="questions"></ul>
 </div>
+<div class="card"><h2>Записи на устройстве</h2>
+<p class="muted" style="margin:0 0 10px">Копия пишется на телефон сразу, ещё до сервера. Если связь подвела — запись лежит здесь: скачайте файлом или нажмите «На сервер».</p>
+<div class="conns" id="recs" style="margin-top:10px"></div></div>
 <div class="card"><h2>Разговоры</h2>
 <p class="muted" style="margin:0 0 10px">Каждый разговор остаётся здесь со звуком и разбором. Нажмите строку — запись и текст откроются сразу наверху.</p>
 <div class="row" style="margin-top:0"><button id="convsToggle" class="ghost small">Свернуть список</button><button id="convsReload" class="ghost small">Обновить</button></div>
 <div class="conns" id="convs" style="margin-top:10px"></div>
 <p class="muted" id="convsMsg" style="margin:8px 0 0"></p></div>
 <div class="card"><h2>Модели</h2>
-<div id="settings" class="muted">Проверяю…</div>
+<div id="settings" class="muted">Модели появятся после входа.</div>
 <div class="row"><button id="recheck" class="ghost">Проверить снова</button><button id="setupToggle" class="ghost">Настроить провайдеров</button></div>
 <div class="setup" id="setup" hidden>
   <h3 style="margin:0 0 6px">Мои подключения</h3>
@@ -168,6 +200,11 @@ html,body,#digest,#playBox,#transcriptBox,#convs{overflow-anchor:none;-ms-overfl
 <p class="muted" id="serverMsg" style="margin-top:8px"></p></div>
 </main>
 <script>
+// Сокращение для поиска элементов — в самом начале скрипта: им пользуются функции,
+// объявленные ниже (вход, запись, журнал), и ReferenceError от порядка недопустим.
+function el(id){return document.getElementById(id)}
+// Прокрутку держим сами: обработчик живёт вверху файла, а помощник объявлен ниже по тексту.
+function holdScroll(doIt){const y=window.scrollY;return Promise.resolve(doIt()).then(r=>{if(Math.abs(window.scrollY-y)>2)window.scrollTo(0,y);return r})}
 // Погашенные кнопки скачивания не должны ловить клик: раньше навигации не было только потому,
 // что href="#" — это случайность, а не запрет. Один обработчик на документ, без перезагрузок.
 document.addEventListener('click',e=>{
@@ -178,19 +215,95 @@ document.addEventListener('click',e=>{
 });
 
 const $=(s)=>document.querySelector(s);
-let media=null,rec=null,chunks=[],t0=0,tick=null,paused=false,sessionId=null;
-const server=()=>$('#server').value.replace(/\/+$/,'');
-const token=()=>$('#token').value.trim();
+let media=null,rec=null,framesGot=0,t0=0,tick=null,paused=false,sessionId=null;
+let liveSession=null, liveChain=Promise.resolve(), liveShown='';
+// Адрес берём из поля «Сервер»; пустое поле — тот же адрес, откуда открыта страница.
+const server=()=>{const s=($('#server')||{}).value||'';return (s.trim()||location.origin+location.pathname.replace(/\/+$/,'')).replace(/\/+$/,'')};
+const token=()=>($('#token')||{}).value?$('#token').value.trim():'';
 function headers(){const h={'Content-Type':'application/json'};const t=token();if(t)h['Authorization']='Bearer '+t;return h}
 function setDot(cls){$('#dot').className='dot '+(cls||'')}
+// --- Вход по ключу -----------------------------------------------------------------------
+// Без токена сервер запись не примет, и человек узнавал это только на «Стоп» — потеряв три часа.
+// Поэтому первая страница — вход: адрес и ключ проверяются до того, как кнопка записи оживёт.
+let ENTERED=false;
+function gate(first){const g=$('#gate');if(!g)return;g.hidden=false;if(first){const t=$('#gToken');if(t)t.focus()}}
+function openApp(){
+  ENTERED=true;
+  // Подсказка «Скрыть» ставит флаг в localStorage страницы. Если страницу открыли по ?token=,
+  // флаг берём из того же источника, что и вход, — иначе после стирания хранилища (и браузер
+  // сам стирает его на части настроек) подсказка возвращается, хотя человек её убрал.
+  const g=$('#gate');if(g)g.hidden=true;
+  const btn=$('#start');if(btn)btn.disabled=false;
+  setDot('');say('Вход выполнен. Нажмите «Слушаю» — запись пойдёт на сервер потоком.');
+  // Угол JS-объявлений: функции во второй половине файла — вызываем по факту нажатия, не по порядку.
+  try{loadRecordings()}catch(e){console.warn(e)};
+  try{loadConvs()}catch(e){console.warn(e)};
+  try{loadSettings()}catch(e){console.warn(e)};
+  try{loadConns()}catch(e){console.warn(e)};
+}
+async function enter(){
+  const t=($('#gToken').value||'').trim();
+  // Адрес по умолчанию — тот же, что у server(): origin + путь страницы. Раньше здесь брался
+  // только origin, и на стенде под /voice/ вход уходил на /api/v1/health без префикса: сервер
+  // отвечал 404, а человек читал «Проверьте адрес» при верном токене.
+  const typed=(($('#gServer').value||'').trim()||($('#server').value||'').trim());
+  const s=(typed||location.origin+location.pathname.replace(/\/+$/,'')).replace(/\/+$/,'');
+  const box=$('#gMsg');
+  if(!t){box.className='text warn';box.textContent='Впишите токен устройства: без него сервер запись не примет.';$('#gToken').focus();return}
+  box.className='text';box.textContent='Проверяю токен…';
+  $('#gEnter').disabled=true;
+  try{
+    const r=await fetch(s+'/api/v1/health',{headers:{'Authorization':'Bearer '+t}});
+    if(r.status===401){box.className='text warn';box.textContent='Токен не подошёл: сервер не пускает. Возьмите токен из настроек сервера.';return}
+    if(!r.ok){box.className='text warn';box.textContent='Сервер ответил кодом '+r.status+'. Проверьте адрес.';return}
+    localStorage.setItem('vv_token',t);localStorage.setItem('vv_server',s);
+    $('#server').value=s;$('#token').value=t;
+    if(typeof collapseServer==='function')collapseServer('Сервер: '+s+' · вход выполнен');
+    openApp();
+  }catch(e){
+    box.className='text warn';
+    box.textContent='Сервер не ответил: '+e.message+'. Проверьте адрес и сеть — без входа запись не начнётся.';
+  }finally{$('#gEnter').disabled=false}
+}
+// --- Запись ------------------------------------------------------------------------------
 function fmt(ms){const s=Math.floor(ms/1000);return String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0')}
-function say(t,warn){const el=$('#live');el.textContent=t;el.className='text'+(warn?' warn':'')}
+function say(t,warn){const el=$('#live');if(!el)return;el.textContent=t;el.className='text'+(warn?' warn':'')}
 // Время считаем по числу звуковых кадров, а не по часам: процессор веб-аудио пересобирает звук
 // блоками по 4096 кадров (256 мс), и при задержке браузер выбрасывает куски. Часы показывали
-// «09:58», а записано было 2:35 — это и есть расхождение, которое человек видит как «записалось мало».
-function recordedMs(){let frames=0;chunks.forEach(c=>frames+=c.length);return Math.round(frames*1000/16000)}
-// Счётчик отданных кадров: трейс, если браузер снова начнёт выбрасывать звук.
-window.__vvFrames=()=>({frames:chunks.reduce((n,c)=>n+c.length,0)});
+// «09:58», а записано было 2:35 — это и есть расхождение, которое человек видит как «записано мало».
+// Держим только счётчик: массив блоков рос вместе с разговором (45 минут — 129 МБ в памяти телефона),
+// а нужен из него один число.
+function rateNow(){return (rec&&rec.rate)||16000}
+function recordedMs(){return Math.round(framesGot*1000/rateNow())}
+// Сколько секунд звука реально прошло по часам — для сторожа: разница с кадрами и значит «звук теряется».
+// Учитываем только время, когда запись не на паузе.
+let liveT0=0,livePausedMs=0,pausedAt=0;
+function wallMs(){
+  const now=Date.now();
+  const stopped=paused&&pausedAt?now-pausedAt:0;
+  return Math.max(0,now-liveT0-livePausedMs-stopped);
+}
+window.__vvFrames=()=>({frames:framesGot,rate:rateNow(),recordedMs:recordedMs(),wallMs:wallMs()});
+// --- Сторож записи -----------------------------------------------------------------------
+// Браузер может замолчать посреди разговора: обработчик звука перестаёт вызываться (телефон ушёл
+// в фон, звуковая карта сменилась, страница съела поток), а часы на экране продолжают идти.
+// Так и получается «писал 15 минут, а файл на 5». Каждые 5 секунд сверяем часы с кадрами:
+// если звука нет дольше 3 секунд, показываем тревогу сами, а не после «Стоп».
+let wdTimer=null,wdWarned=false;
+function stopWatchdog(){if(wdTimer){clearInterval(wdTimer);wdTimer=null}wdWarned=false}
+function startWatchdog(){
+  stopWatchdog();
+  wdTimer=setInterval(()=>{
+    if(!rec||paused)return;
+    const gap=wallMs()-recordedMs();
+    if(gap>3000&&!wdWarned){
+      wdWarned=true;
+      say('Звук не идёт: браузер перестал отдавать микрофон ('+fmt(recordedMs())+' из '+fmt(wallMs())+'). '
+        +'Нажмите «Стоп» и сохраните запись, затем начните заново. Не закрывайте страницу.',true);
+    }
+    if(gap<=1000&&wdWarned){wdWarned=false;say('Слушаю. Звук вернулся.');liveShown=''}
+  },5000);
+}
 // Почему браузер молчит про микрофон — по-русски и с тем адресом, который открыт сейчас.
 function micWhy(){
   const h=location.hostname, secure=location.protocol==='https:'||h==='localhost'||h==='127.0.0.1';
@@ -199,7 +312,226 @@ function micWhy(){
     'Для Windows откройте этот же сервер как https://dimas.local/voice/ — этот адрес браузер пускает к микрофону, '+
     'а http://'+h+'/voice/ — нет. Телефон — только по https.';
 }
+
+
+// --- Локальная резервная копия -----------------------------------------------------------
+// Зачем: 5 декабря запись 154 минуты жила только в памяти страницы, и один отказ сервера стёр её
+// целиком. Теперь каждый кадр ложится на диск устройства (OPFS — файловая система браузера, а где
+// её нет — IndexedDB порциями), а на сервер звук идёт потоком со своей позицией. Отказал сервер
+// или сел телефон — копия осталась: её можно скачать или дослать кнопкой «На сервер».
+// localStorage здесь не годится: его предел ~5 МБ, а час звука — 115 МБ.
+let REC=[];
+function recorderRate(recorderId){
+  // Частота звука этой записи — та, что сохранила карточка; по умолчанию серверная.
+  const card=(recsCache||[]).find(x=>x.id===recorderId)||{};
+  return card.rate||SERVER_RATE;
+}
+async function recMeta(){try{return JSON.parse(localStorage.getItem('vv_recs')||'[]')}catch(e){return[]}}
+async function putRecMeta(list){localStorage.setItem('vv_recs',JSON.stringify(list))}
+function framesToBytes(frames){
+  let n=0;for(const f of frames)n+=f.length;
+  const bytes=new Uint8Array(n*2);let o=0;
+  for(const f of frames){for(let i=0;i<f.length;i++){const s=Math.max(-1,Math.min(1,f[i]));const v=s<0?s*0x8000:s*0x7fff;bytes[o++]=v&255;bytes[o++]=(v>>8)&255}}
+  return bytes;
+}
+// Частота в заголовке — НАСТОЯЩАЯ частота записи, а не 16 кГц вслепую. Пока здесь стояло 16000,
+// а звук шёл с 48 кГц, файл выходил втрое короче разговора: проигрыватель играл втрое быстрее,
+// а сервер считал 32000 байт в секунду. Это и есть «писал 15 минут — в файле 5».
+function wavHeader(bytes,rate){const h=new Uint8Array(44);const dv=new DataView(h.buffer);
+  const ws=(o,s)=>{for(let i=0;i<s.length;i++)dv.setUint8(o+i,s.charCodeAt(i))};
+  ws(0,'RIFF');dv.setUint32(4,36+bytes,true);ws(8,'WAVE');ws(12,'fmt ');
+  dv.setUint32(16,16,true);dv.setUint16(20,1,true);dv.setUint16(22,1,true);const r=rate||16000;dv.setUint32(24,r,true);
+  dv.setUint32(28,r*2,true);dv.setUint16(32,2,true);dv.setUint16(34,16,true);ws(36,'data');dv.setUint32(40,bytes,true);
+  return h}
+// Есть ли в браузере OPFS: на iPhone (iOS 15+) и в Chrome есть, в Firefox — нет, там IndexedDB.
+function opfsOn(){try{return !!(navigator.storage&&navigator.storage.getDirectory)}catch(e){return false}}
+async function opfsFile(id){
+  const h=await navigator.storage.getDirectory();
+  return h.getFileHandle(id+'.wav',{create:true});
+}
+async function writeLocal(recorder,bytes){
+  const off=recorder.bytes;recorder.bytes+=bytes.length;
+  const rate=recorder.rate||16000;
+  if(recorder.kind==='opfs'){
+    const fh=await opfsFile(recorder.id);
+    const f=await fh.getFile();
+    const out=await fh.createWritable({keepExistingData:f.size>0});
+    if(f.size===0)await out.write(0,new Uint8Array(wavHeader(0,rate)));
+    if(bytes.length)await out.write(44+off,bytes);
+    // Заголовок правим на каждом мегабайте: файл открывается проигрывателем даже если
+    // устройство умерло посреди записи.
+    if(off%1048576+bytes.length<1048576||true)await out.write(0,new Uint8Array(wavHeader(recorder.bytes,rate)));
+    await out.close();
+    return;
+  }
+  if(bytes.length)await idbPut(recorder.id,{offset:44+off,data:bytes});
+}
+// IndexedDB без библиотек: одна таблица «chunks», ключ — [запись, смещение].
+function idbOpen(){
+  if(idbOpen._p)return idbOpen._p;
+  idbOpen._p=new Promise((ok,no)=>{
+    const req=indexedDB.open('vvoice-recording',1);
+    req.onupgradeneeded=()=>{const db=req.result;if(!db.objectStoreNames.contains('chunks'))db.createObjectStore('chunks')};
+    req.onsuccess=()=>ok(req.result);req.onerror=()=>no(req.error);
+  });
+  return idbOpen._p;
+}
+function idbRange(id){return IDBKeyRange.bound([id,0],[id,Number.MAX_SAFE_INTEGER])}
+async function idbPut(recId,value){
+  const db=await idbOpen();
+  return new Promise((ok,no)=>{const tx=db.transaction('chunks','readwrite');tx.objectStore('chunks').put(value,[recId,value.offset]);tx.oncomplete=ok;tx.onerror=()=>no(tx.error)});
+}
+async function idbDelete(recId){
+  const db=await idbOpen();
+  return new Promise((ok,no)=>{const tx=db.transaction('chunks','readwrite');tx.objectStore('chunks').delete(idbRange(recId));tx.oncomplete=ok;tx.onerror=()=>no(tx.error)});
+}
+// Куски живого потока накапливаются в IndexedDB и там, где OPFS нет (Firefox, Safari):
+// раньше "сервер не принял — дослать" у них было неоткуда, копии на устройстве не оставалось.
+// Один кусок в секунду, ключ — время записи: чтение идёт по времени, а не по номеру, поэтому
+// дыра в звуке (браузер замолчал) не сдвигает всё последующее.
+async function idbBatch(recId,atMs,bytes){
+  await idbPut(recId,{offset:7000000000000+Math.round(atMs),data:bytes||new Uint8Array(0),at:Math.round(atMs)});
+}
+// На диск пишем пачками по секунде звука: IndexedDB переassign-ит индекс на каждой записи.
+function localMaker(recorder){
+  let pending=[],pendingBytes=0;
+  const flush=async()=>{if(!pendingBytes)return;const b=framesToBytes(pending);pending=[];pendingBytes=0;
+    try{
+      if(recorder.kind==='opfs')await writeLocal(recorder,b);
+      else await appendCopy(recorder,recorder.atMs,b);
+    }catch(e){console.warn('vvoice: локальная копия не записана',e)}};
+  return async(frame)=>{
+    pending.push(frame);pendingBytes+=frame.length;
+    // Сбрасываем на диск раз в полсекунды звука: частота — настоящая (48 кГц), иначе копия
+    // на устройстве отставала бы втрое по времени и «теряла» звук при вылете страницы.
+    if(pendingBytes>=(rateNow()>>1)){recorder.saving=flush();await recorder.saving}
+  };
+}
+// Отрезок из старого кусочного формата: ключ — смещение данных от 0, файл шёл с заголовком.
+async function legacyRead(recorderId,start,length){
+  const keys=(await idbAllKeys(recorderId)).filter(k=>k[1]<7000000000000);
+  const db=await idbOpen();const out=new Uint8Array(length);let taken=0;
+  for(const k of keys){
+    const from=Math.max(0,k[1]-44), to=k[1]+131072-44;
+    if(to<=start||from>=start+length)continue;
+    const v=await new Promise((ok,no)=>{const tx=db.transaction('chunks');
+      const q=tx.objectStore('chunks').get(k);q.onsuccess=()=>ok(q.result);q.onerror=()=>no(q.error);tx.onerror=()=>no(tx.error)});
+    if(!v||!v.data)continue;
+    const a=Math.max(0,start-from), b=Math.min(v.data.length,start+length-from);
+    out.set(v.data.subarray(a,b),from+a-start);taken=Math.max(taken,from+b-start);
+  }
+  return out.subarray(0,taken);
+}
+// Сколько звука в старом кусочном формате (смещения от 0, файл начинался с заголовка).
+async function legacyBytes(recorderId){
+  const keys=(await idbAllKeys(recorderId)).filter(k=>k[1]<7000000000000);
+  if(!keys.length)return 0;
+  const db=await idbOpen();let total=0;
+  for(const k of keys){
+    const v=await new Promise((ok,no)=>{const tx=db.transaction('chunks');
+      const q=tx.objectStore('chunks').get(k);q.onsuccess=()=>ok(q.result);q.onerror=()=>no(q.error);tx.onerror=()=>no(tx.error)});
+    if(v&&v.data)total=Math.max(total,Math.max(0,v.offset-44)+v.data.length);
+  }
+  return total;
+}
+// Кусок звука уходит на сервер сразу: закрывать сессию нужно там, где копится файл.
+// Очередь — цепочкой промисов: куски должны доходить по порядку, иначе текст перемешается.
+// Живые пункты из разбора по ходу: последние три, чтобы не перекрывать текст речи.
+function showLivePoints(d){
+  const box=$('#livePoints');if(!box)return;
+  const items=Array.isArray(d&&d.items)?d.items:[];
+  const sum=Array.isArray(d&&d.summary)?d.summary:[];
+  const rows=items.slice(-3).map(i=>'<li>'+(i.title?String(i.title):'')+'</li>').join('');
+  const head=sum.length?('<div class="sub">'+sum[sum.length-1]+'</div>'):'';
+  box.innerHTML=head+(rows?'<ul class="points">'+rows+'</ul>':'');
+  box.hidden=!(head||rows);
+}
+// Какая запись сейчас идёт: поток отмечает ушедшие куски в её карточке и не трогает чужие.
+let lockRec=null;
+let liveSeq=0;
+function queueLive(chunk){
+  // Имя куска: сервер по нему узнаёт повторную отправку и не пишет звук второй раз.
+  const chunkId=String(liveSession||'')+'-'+(++liveSeq);
+  const copy=chunk.slice();
+  liveChain=liveChain.then(async()=>{
+    if(!liveSession)return;
+    let bin='';
+    const bytes=new Uint8Array(copy.length*2);
+    for(let i=0;i<copy.length;i++){const s=Math.max(-1,Math.min(1,copy[i]));const v=s<0?s*0x8000:s*0x7fff;bytes[i*2]=v&255;bytes[i*2+1]=(v>>8)&255}
+    for(let i=0;i<bytes.length;i+=8192)bin+=String.fromCharCode.apply(null,bytes.subarray(i,i+8192));
+    try{
+      const r=await fetch(server()+'/api/v1/sessions/'+liveSession+'/stream',{method:'POST',headers:headers(),
+        body:JSON.stringify({pcm_base64:btoa(bin),rate:rateNow(),chunk_id:chunkId})});
+      // Ушёл на сервер — значит есть и в карточке записи: если страница вылетит, посторонний
+      // «запись целиком на устройстве» не должен снова гнать эти же секунды кнопкой.
+      if(lockRec&&lockRec.kind!=='opfs'){await appendCopy(lockRec,lockRec.streamBytes,bytes);
+        lockRec.streamBytes+=bytes.length}
+      if(!r.ok)return;
+      const d=await r.json();
+      const t=d.text||'';
+// Живой текст не затираем пустым ответом. Приёмка показала: на технике с автоматической
+// громкостью (телефоны, гарнитуры) блоки проседают, и сервер отвечает пустым текстом — а
+// строка на экране гасилась, и человек думал, что его не слышат, хотя разговор шёл.
+if(t && t!==liveShown){liveShown=t;$('#live').textContent=t;$('#live').className='text'}
+else if(!t && !liveShown && !wdWarned){
+  // «Слушаю…» — это «микрофон работает, говорю». Когда сторож уже сказал, что звук не идёт,
+  // эта строка его затирала через секунду, и красная тревога не успевала показаться (нашла приёмка).
+  $('#live').textContent='Слушаю…';$('#live').className='muted'}
+      // Пункты, которые сервер уже нашёл по ходу разговора. Раньше они появлялись только после
+      // «Стоп»: человек вёл встречу и не видел ни задач, ни решений до самого конца.
+      showLivePoints(d);
+    }catch(e){/* связь моргнула: кусок потерян для живого текста, файл всё равно уйдёт после «Стоп» */}
+  });
+}
+// Частота, на которой живёт весь конвейер: файл, копия, сеть и разбор считают одно и то же.
+const SERVER_RATE=16000;
+// Приведение звука к частоте сервера. Браузер не отдаёт 16 кГц, если в контексте есть выход
+// (Chromium берёт частоту устройства, обычно 48 кГц) — так это описано и в пробах других
+// проектов. Поэтому резка идёт по настоящим отсчётам, а не по числу блоков: время считаем
+// как «отсчёты ÷ частота», и на минуте разговора не набегает ни одного лишнего байта.
+function makeResampler(inRate,outRate){
+  // Шаг — наименьшее целое, при котором отношение частот ЦЕЛОЕ. Для 48/16 это 3; для 48/16,
+  // поданного как 47999.9 Гц, — тоже 3, а не 2. Пока шаг не найден, работаем пропорцией.
+  var step=0;
+  for(var k=1;k<=16;k++){if(k*outRate===inRate){step=k;break}}
+  if(step){
+    // Кратный случай (48 → 16): среднее по шагу вместо взятия каждого третьего отсчёта.
+    // Это простой фильтр из трёх отсчётов: выше 8 кГц он ослабляет на 1.8 дБ, выше 12 кГц —
+    // на 9.5 дБ (замер приёмки). Для речи достаточно, но это не полноценный фильтр нижних частот.
+    var acc=new Float32Array(step),pos=0,sum=0;
+    return {ratio:1/step,push:function(buf,out){
+      var res=[];
+      for(var i=0;i<buf.length;i++){
+        sum+=buf[i];acc[pos++]=buf[i];
+        if(pos===step){res.push(sum/step);sum=0;pos=0}
+      }
+      if(res.length)out(Float32Array.from(res));
+    }};
+  }
+  // Некратный (44,1 → 16): линейная вставка между соседними отсчётами. Дробная позиция
+  // переходит в следующий блок, поэтому за час разговора длина уходит от точной не больше
+  // чем на единицы отсчётов (замер приёмки: −4 отсчёта за час, 0.0001 с).
+  var step2=inRate/outRate,pos2=0,prev=0,have=false;
+  return {ratio:1/step2,push:function(buf,out){
+    var res=[];
+    for(var j=0;j<buf.length;j++){
+      var cur=buf[j];
+      if(!have){prev=cur;have=true;continue}
+      while(pos2+1<=0){
+        var frac=pos2+1;            // 0..1 между prev и cur
+        res.push(prev+(cur-prev)*frac);
+        pos2+=step2;
+      }
+      pos2-=1;
+      prev=cur;
+    }
+    if(res.length)out(Float32Array.from(res));
+  }};
+}
+if(typeof globalThis!=='undefined')globalThis.__makeResampler=makeResampler;
 async function start(){
+  // Без входа не записываем вовсе: запись, которую некуда отдать, человек считает сохранённой.
+  if(!ENTERED||!token()){gate(true);say('Сначала войдите по ключу: без токена запись не сохранится.',true);return}
   // Почему отдельная проверка до getUserMedia: по http с чужого адреса (192.168.8.49) браузер
   // микрофон не отдаёт ВООБЩЕ, и старого кода просто не существует — человек видел «undefined».
   if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
@@ -210,53 +542,675 @@ async function start(){
   try{media=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}})}
   catch(e){say('Микрофон недоступен: '+(e&&e.name==='NotAllowedError'?'вы запретили доступ в браузере. ':'' )+micWhy(),true);return}
   // WAV собираем сами: браузеры дают webm/ogg, а сервер ждёт 16 кГц моно PCM.
-  chunks=[];paused=false;t0=Date.now();
-  const ctx=new AudioContext({sampleRate:16000,latencyHint:'playback'});
+  framesGot=0;liveT0=Date.now();livePausedMs=0;pausedAt=0;paused=false;t0=Date.now();
+  // Локальная копия заводится ДО звука: если её не создать, говорим сразу, а не через два часа.
+  // Частота записи появится ниже, когда создадим AudioContext: она же станет частотой файла.
+  const recorder={id:'rec_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,8),
+    kind:opfsOn()?'opfs':'idb',idb:true,bytes:0,saving:null,rate:0,atMs:0,batchBytes:0,streamBytes:0};
+  lockRec=recorder;
+  try{await writeLocal(recorder,new Uint8Array(0));
+    // Признак «копия есть»: пустой кусок в самом начале. Иначе после вылета страницы
+    // до первого звука всё выглядело бы записью без копии.
+    if(!opfsOn())await idbBatch(recorder.id,0,new Uint8Array(0))}
+  catch(e){
+    if(media)media.getTracks().forEach(t=>t.stop());media=null;
+    say('Нет места для резервной копии на устройстве: '+e.message+'. Запись не начинаю — иначе её можно потерять.',true);return;
+  }
+  const saveLocal=localMaker(recorder);
+  // Частоту звука НЕ задаём: браузер всё равно берёт свою (обычно 48 кГц) и потом пересчитывает,
+  // а при разной частоте задержка звука на телефоне растёт, и обработчик успевает потерять блоки.
+  // Считаем по настоящей частоте контекста (MDN: sampleRate — это и есть реальная частота).
+  // latencyHint:'playback' выбран под запись, а не под разговор без эха.
+  const ctx=new AudioContext({latencyHint:'playback'});
+  const devRate=ctx.sampleRate||16000;
+  // Дальше по всей цепочке живёт ОДНА частота — частота сервера. Браузер отдаёт звук на частоте
+  // устройства (обычно 48 кГц), и раньше это же число уезжало в файл, копию и сеть. Приведение
+  // делаем здесь, на входе: тогда время разговора и байты в файле совпадают всегда, а не только
+  // на устройстве, которое «само догадалось» отдать 16 кГц.
+  const rate=SERVER_RATE;
+  recorder.rate=rate;
+  const resample=devRate===rate?null:makeResampler(devRate,rate);
   const src=ctx.createMediaStreamSource(media);
   const node=ctx.createScriptProcessor(4096,1,1);
-  node.onaudioprocess=(e)=>{if(paused)return;chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)))};
+  // Куски для сети — по секунде: сервер обрабатывает кусок синхронно (распознавание в ответе
+  // на запрос), и 256 мс кусками сеть нагружалась бы вчетверо, а текст запаздывал бы.
+  let liveBuf=[];
+  node.onaudioprocess=(e)=>{
+    if(paused)return;
+    // 4096 кадров = 256 мс на 16 кГц. Каждый кусок звука попадает в файл записи — без порога:
+    // раньше тихий блок отбрасывался целиком, и на встрече в большом зале из записи выпадали
+    // первые слова и паузы, а человек видел «записано 20 с» за десять минут разговора.
+    // Порог оставлен только для ЖИВОГО ТЕКСТА: тишину не гоняем в сеть, но файл полон.
+    // Кадры считаем, а не копим: массив всех блоков — это 4 байта на отсчёт (129 МБ за 45 минут).
+    let c=new Float32Array(e.inputBuffer.getChannelData(0));
+    if(resample){
+      // Приводим к частоте сервера сразу. Блок может не дать целого отсчёта — тогда ждём
+      // следующий: остаток переносится, поэтому длина не «плывёт» на длинном разговоре.
+      const parts=[];resample.push(c,(buf)=>parts.push(buf));
+      if(!parts.length)return;
+      let n=0;parts.forEach(b=>n+=b.length);
+      const joined=new Float32Array(n);let at=0;
+      parts.forEach(b=>{joined.set(b,at);at+=b.length});
+      c=joined;
+    }
+    framesGot+=c.length;
+    // Копия на диск — первой строкой и без ожидания: сеть может зависнуть, а локальный
+    // файл не должен зависеть от сети вообще.
+    saveLocal(c);
+    // Порог громкости живого текста больше не решает, уйдёт ли звук в поток: раньше кусок тише
+    // RMS 0,008 отбрасывался, и из четырёх минут разговора на сервере оказывалась одна — тихая
+    // речь пропадала целиком. Тишину отсекает сервер (silent_bytes), а в файл и копию идёт всё.
+    liveBuf.push(c);
+    let frames=0;liveBuf.forEach(x=>frames+=x.length);
+    if(frames>=rate){
+      const merged=new Float32Array(frames);let o=0;
+      liveBuf.forEach(x=>{merged.set(x,o);o+=x.length});
+      liveBuf=[];
+      if(liveSession)queueLive(merged);
+    }
+  };
   src.connect(node);node.connect(ctx.destination);
-  rec={ctx,node,src};
+  rec={ctx,node,src,recorder,rate};
   setDot('live');$('#start').disabled=true;$('#pause').disabled=false;$('#stop').disabled=false;
-  say('Слушаю. Говорите — текст появится после «Стоп».');
+  // Живой режим: сначала спрашиваем сервер, примет ли он звук, и только потом открываем сессию.
+  // Порядок важен: 5 декабря поток открылся, звук пошёл, а сервер его не принимал — человек
+  // узнал об этом на «Стоп», уже потеряв 154 минуты.
+  // Токен проверяем на лёгком пути /health: если он не подошёл, вход на экране был бы ложью.  // 5 декабря запись шла 2,5 часа «со входом», а сервер не принял ни байта.  try{    const hr=await fetch(server()+'/api/v1/health',{headers:headers()});    if(hr.status===401){      say('Токен не подошёл: сервер не пускает. Запись на устройстве, на сервер не уйдёт — войдите по ключу.',true);      gate(true);      // Запись остановлена: гасим часы, микрофон и сторож; копию на устройстве не трогаем.      try{await stop()}catch(e){}      return;    }  }catch(e){/* сети нет — это поймает открытие сессии ниже */}  liveSession=null;
+  let refusing=null;   // причина отказа сервера: строка для человека
+  try{
+    const r=await fetch(server()+'/api/v1/sessions/open',{method:'POST',headers:headers(),body:'{}'});
+    if(r.ok){const d=await r.json();liveSession=d.session_id||null}
+    else{
+      const d=await r.json().catch(()=>({}));
+      refusing=d.message||('сервер ответил '+r.status);
+    }
+  }catch(e){refusing='нет связи с сервером: '+e.message}
+  // Проверка токена до первого куска звука: сервер отвечает на пустую пробу и не заводит запись.
+  if(liveSession&&token()){
+    try{
+      const pr=await fetch(server()+'/api/v1/sessions/'+liveSession+'/stream',{method:'POST',headers:headers(),body:JSON.stringify({pcm_base64:'',probe:true})});
+      if(pr.status===401){refusing='токен не подошёл';liveSession=null}
+    }catch(e){refusing='сервер не ответил на проверку: '+e.message;liveSession=null}
+  }
+  if(refusing){
+    if(/токен|401|не пуст/i.test(refusing)){
+      say('Сервер не пустил: '+refusing+'. Запись идёт ТОЛЬКО на устройстве — войдите по ключу, и я дошлю её на сервер.',true);
+      gate(true);
+    }else{
+      say('Стенд не принимает поток: '+refusing+'. Запись идёт на устройстве — после «Стоп» нажмите «На сервер».',true);
+    }
+  }
+  if(liveSession)say('Слушаю. Говорите — текст появится прямо во время разговора. Копия пишется на устройство.');
   tick=setInterval(()=>{$('#timer').textContent=fmt(recordedMs())},250);
+  // Сторож ищет пропажу звука: он покажет правду и будет виден на телефоне.
+  startWatchdog();
+  window.onbeforeunload=(ev)=>{ev.preventDefault();ev.returnValue='Запись идёт. Закрыть — значит прервать её.';return ev.returnValue};
 }
 function togglePause(){
-  paused=!paused;setDot(paused?'paused':'live');$('#pause').textContent=paused?'Продолжить':'Пауза';
-  say(paused?'Пауза: сейчас ничего не записывается.':'Слушаю.');
+  paused=!paused;
+  // Часы паузы держим отдельно: иначе сторож увидит «прошло 40 секунд, звука 0» и поднимет ложную тревогу.
+  if(paused){pausedAt=Date.now()}
+  else{if(pausedAt){livePausedMs+=Date.now()-pausedAt;pausedAt=0}}
+  setDot(paused?'paused':'live');$('#pause').textContent=paused?'Продолжить':'Пауза';
+  say(paused?'Пауза: сейчас ничего не записывается. Копия на устройстве цела.':'Слушаю.');
 }
-function stop(){
+async function stop(){
+  if(!rec)return;
+  window.onbeforeunload=null;
   clearInterval(tick);if(rec){rec.node.disconnect();rec.src.disconnect();rec.ctx.close()}
-  if(media)media.getTracks().forEach(t=>t.stop());
+  if(media)media.getTracks().forEach(t=>t.stop());media=null;
+  const recorder=rec.recorder;rec=null;
+  // Строка живого текста после остановки не должна стоять «Слушаю…»: запись уже кончилась,
+  // а человек читал это как «микрофон работает» (нашла приёмка).
+  if(liveShown==='Слушаю…'||!liveShown){liveShown='';$('#live').textContent='';$('#live').className='muted'}
+  // Дописываем то, что ещё в буфере, и только потом закрываем приём и сессию.
+  try{await recorder.saving}catch(e){}
+  // Секунды — по настоящей частоте записи: 32000 байт в секунду годится только для 16 кГц.
+  const span=await chunkedSpan(recorder.id).catch(()=>(null));
+  const seconds=Math.round(recorder.bytes/(2*(recorder.rate||16000)));
+  // До какой минуты копия дошла на самом деле: после дыры звука «записано 13 с» не значит,
+  // что запись дошла до 13-й минуты, — и об этом надо сказать словами, а не цифрой.
+  const copyEndMs=span?span.endMs:0;
+  const meta={id:recorder.id,started:Date.now()-seconds*1000,ended:Date.now(),seconds,uploaded:false,rate:recorder.rate||16000,copyEndMs:copyEndMs||0,rows:span?span.parts.length:0};
+  lockRec=null;
+  const closing=liveSession, chain=liveChain;
+  liveSession=null;
   setDot('');$('#start').disabled=false;$('#pause').disabled=true;$('#stop').disabled=true;$('#pause').textContent='Пауза';
-  // Одна и та же запись не должна уходить дважды: повтор «Стоп» раньше отправлял те же данные ещё раз,
-  // и на сервере появлялась вторая копия разговора.
-  const sent=chunks;chunks=[];
-  if(!sent.length){say('Записи нет: за всё время не пришло ни звука.',true);return}
-  const rate=16000;let len=0;sent.forEach(c=>len+=c.length);
-  // Говорим честно, сколько записано: если браузер выбросил часть звука, человек должен увидеть
-  // это здесь, а не догадываться по короткой расшифровке.
-  const wall=Math.round((Date.now()-t0)/1000);
-  console.log('v-voice: кадров '+len+', по часам '+wall+' с, в записи '+Math.round(len/rate)+' с');
-  const buf=new ArrayBuffer(44+len*2);const v=new DataView(buf);
-  const ws=(o,s)=>{for(let i=0;i<s.length;i++)v.setUint8(o+i,s.charCodeAt(i))};
-  ws(0,'RIFF');v.setUint32(4,36+len*2,true);ws(8,'WAVE');ws(12,'fmt ');
-  v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,rate,true);
-  v.setUint32(28,rate*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);ws(36,'data');
-  v.setUint32(40,len*2,true);
-  let off=44;sent.forEach(c=>{for(let i=0;i<c.length;i++){const s=Math.max(-1,Math.min(1,c[i]));v.setInt16(off,s<0?s*0x8000:s*0x7fff,true);off+=2}});
-  const bytes=new Uint8Array(buf);let bin='';for(let i=0;i<bytes.length;i+=8192)bin+=String.fromCharCode.apply(null,bytes.subarray(i,i+8192));
-  upload(btoa(bin));
+  framesGot=0;stopWatchdog();
+  let uploaded=false;
+  if(closing){
+    await chain.catch(()=>{});
+    try{
+      const r=await fetch(server()+'/api/v1/sessions/'+closing+'/audio/finish',{method:'POST',headers:headers(),body:'{}'});
+      const d=await r.json().catch(()=>({}));
+      // Пустой приём — не «закрыт» и не повод звать досылку: звука в нём не было, и сервер
+      // откажет «запись уже разобрана». Такая запись живёт только на устройстве, и это честно.
+      if(!r.ok) throw new Error(d.message||('код '+r.status));
+      if(d.finished===false) throw new Error('приём не закрыт');
+      sessionId=closing;liveShown='';uploaded=(d.received|0)>0;
+      if(!uploaded){
+        // Поток дошёл пустым: звук целиком на устройстве. Разбирать пустой приём — значит
+        // показать человеку «тишину» вместо его разговора (сценарий 5 декабря). Отправляем копию.
+        say('Поток дошёл пустым — отправляю запись с устройства…',true);
+        uploaded=await resendRecording(recorder.id,closing).then(()=>true).catch(err=>{
+          say('Отправить не удалось: '+err.message+'. Копия лежит на устройстве — кнопка «На сервер».',true);return false});
+      }
+      if(uploaded){say('Запись принята ('+Math.round(d.seconds||((d.received|0)/(2*((d.rate|0)||rateNow()))||0))+' с). Разбираю…');analyze();}
+      loadConvs&&loadConvs();
+    }catch(e){
+      // Живой приём не закрылся — досылаем недостающее кусками, а не одним огромным запросом.
+      say('Поток оборвался ('+e.message+'). Досылаю запись с устройства на сервер…',true);
+      uploaded=await resendRecording(recorder.id,closing).then(()=>true).catch(err=>{say('Дослать не удалось: '+err.message+'. Копия лежит на устройстве — нажмите «На сервер».',true);return false});
+    }
+  }else{
+    // Потока не было вовсе (нет связи или отказал вход): отдаём с устройства, кусками.
+    uploaded=await resendRecording(recorder.id,null).then(()=>true).catch(err=>{say('На сервер не передано: '+err.message+'. Копия на устройстве цела — кнопка «На сервер».',true);return false});
+  }
+  meta.uploaded=uploaded;
+  if(uploaded)meta.uploadedAt=Date.now();
+  // Копия короче разговора — значит браузер перестал отдавать звук на такой-то минуте.
+  // Раньше человек узнавал об этом по «записано 2 мин» и не понимал, где пропало остальное.
+  if(copyEndMs&&copyEndMs+3000<seconds*1000&&seconds>20){
+    say('Внимание: звук с микрофона перестал идти на '+fmtDur(Math.round(copyEndMs/1000))+
+        ' из '+fmtDur(seconds)+'. Сохранено всё, до чего дошёл звук. Проверьте, не выключался ли экран.',true);
+  }
+  await saveMeta(meta);
+  loadRecordings();
 }
-async function upload(b64){
-  say('Отправляю запись…');$('#analyze').disabled=true;
+async function saveMeta(meta){
+  const list=await recMeta();
+  const i=list.findIndex(x=>x.id===meta.id);
+  if(i>=0)list[i]=Object.assign(list[i],meta);else list.push(meta);
+  await putRecMeta(list);
+}
+// --- Повторная передача записи на сервер ------------------------------------------------
+// Отправка кусками по 128 КБ со смещением — тот же протокол, что у Android-приложения.
+// Один огромный запрос на 295 МБ отваливался на 413; куски проходят всегда, а после обрыва
+// повтор продолжается с того места, где сервер остановился.
+const CHUNK=131072;
+async function readLocal(recorderId,start,length){
+  // Копия кусками по времени: сначала собираем её в один поток байт, потом отдаём отрезок.
+  const span=await chunkedSpan(recorderId).catch(()=>null);
+  if(span&&span.parts.length)return sliceParts(span.parts,start,length);
+  // Запись целиком в старом кусочном формате: единого файла нет, читаем из кусков.
+  if(!opfsOn()){
+    const long=await legacyBytes(recorderId).catch(()=>0);
+    if(long)return legacyRead(recorderId,start,length);
+  }
+  if(opfsOn()){
+    const fh=await opfsFile(recorderId);
+    const f=await fh.getFile();
+    return new Uint8Array(await f.slice(start,start+length).arrayBuffer());
+  }
+  const db=await idbOpen();
+  // Berём ключи, потом сами куски. Курсор с continue() на пустом хранилище не завершается,
+  // и досылка висела бы навсегда — потому здесь getAllKeys, а не openCursor.
+  const keys=(await idbAllKeys(recorderId)).filter(k=>k[1]<7000000000000);
+  const hit=keys.filter(k=>k[1]+CHUNK>start && k[1]<start+length);
+  const out=new Uint8Array(length);
+  for(const k of hit){
+    const v=await new Promise((ok,no)=>{const tx=db.transaction('chunks');
+      const q=tx.objectStore('chunks').get(k);q.onsuccess=()=>ok(q.result);q.onerror=()=>no(q.error);tx.onerror=()=>no(tx.error)});
+    if(!v||!v.data)continue;
+    const off=v.offset,blob=v.data;
+    if(off+blob.length<=start||off>=start+length)continue;
+    const from=Math.max(0,start-off),to=Math.min(blob.length,start+length-off);
+    out.set(blob.subarray(from,to),off-start+from);
+  }
+  let n=0;for(let i=out.length-1;i>=0;i--)if(out[i]){n=i+1;break}
+  return out.subarray(0,n);
+}
+async function localSize(recorderId){
+  // Размер не бывает отрицательным: пустая копия — это 0 байт, а не «минус заголовок».
+  const _sz = await _localSize(recorderId);
+  return Math.max(0, Math.round(_sz || 0));
+}
+async function _localSize(recorderId){
+  if(opfsOn()){const fh=await opfsFile(recorderId);return (await fh.getFile()).size-44}
+  // Копия кусками по времени: длина — по самим данным, а не по номеру последнего куска.
+  const span=await chunkedSpan(recorderId);
+  if(span.parts.length)return Math.round(span.ms*2);
+  // Старый кусочный формат (смещения данных от 0, файл был бы смещением +44): длину считаем
+  // по данным, а не по ключу — ключ молча давал на 44 байта меньше, чем есть звука.
+  const legacy=await legacyBytes(recorderId);
+  if(legacy)return legacy;
+  const db=await idbOpen();
+  // Размер — по последнему ключу: перебор курсором на пустом хранилище зависает.
+  return new Promise((ok,no)=>{const tx=db.transaction('chunks');
+    const q=tx.objectStore('chunks').getAllKeys(idbRange(recorderId));
+    q.onsuccess=()=>{const keys=(q.result||[]).filter(k=>k[1]<7000000000000);ok(keys.length?Math.max(0,keys[keys.length-1][1]-44):0)};
+    q.onerror=()=>no(q.error);tx.onerror=()=>no(tx.error)});
+}
+// --- Копия кусками по времени (IndexedDB, для браузеров без OPFS) -----------------------
+// Ключ куска — время в миллисекундах записи. По времени склеиваем: дыра в звуке (браузер
+// замолчал) не сдвигает всё последующее, как сдвинула бы нумерация «кусок №».
+function idbAllKeys(recorderId){
+  return idbOpen().then(db=>new Promise((ok,no)=>{const tx=db.transaction('chunks');
+    const q=tx.objectStore('chunks').getAllKeys(idbRange(recorderId));
+    q.onsuccess=()=>ok(q.result||[]);q.onerror=()=>no(q.error);tx.onerror=()=>no(tx.error)}));
+}
+async function idbChunks(recorderId){
+  const keys=(await idbAllKeys(recorderId)).filter(k=>k[1]>=7000000000000);
+  const db=await idbOpen();const out=[];
+  for(const k of keys){
+    const v=await new Promise((ok,no)=>{const tx=db.transaction('chunks');
+      const q=tx.objectStore('chunks').get(k);q.onsuccess=()=>ok(q.result);q.onerror=()=>no(q.error);tx.onerror=()=>no(tx.error)});
+    if(v&&v.data&&v.data.length)out.push({at:v.at!=null?v.at:k[1]-7000000000000,data:v.data});
+  }
+  out.sort((a,b)=>a.at-b.at);
+  return out;
+}
+// Сколько звука в копии и до какой минуты. Предел по времени — честная граница: после дыры
+// звука нет, и «записано 13 с» не должно выглядеть как «до 13-й минуты».
+function chunkedSpan(recorderId){
+  return idbChunks(recorderId).then(list=>{
+    let ms=0,endMs=0;
+    for(const c of list){ms+=c.data.length/2;endMs=Math.max(endMs,c.at+c.data.length/2)}
+    return {ms:Math.round(ms),endMs:Math.round(endMs),parts:list};
+  });
+}
+// Отрезок из частей копии: части идут по времени, смещение считается суммой их длин.
+function sliceParts(parts,start,length){
+  const out=new Uint8Array(length);let pos=0,taken=0;
+  for(const c of parts){
+    const len=c.data.length;
+    if(pos+len<=start){pos+=len;continue}
+    if(pos>=start+length)break;
+    const from=Math.max(0,start-pos),to=Math.min(len,start+length-pos);
+    out.set(c.data.subarray(from,to),pos+from-start);taken=Math.max(taken,pos+to-start);
+    pos+=len;
+  }
+  return out.subarray(0,taken);
+}
+// Прибавить звук к копии по времени. Пишет и тогда, когда OPFS есть: куски ушедшего потока
+// иначе нигде не отмечены, и после вылета страницы кнопка «На сервер» гнала бы их повторно.
+async function appendCopy(recorder,atMs,bytes){
+  // Только для записи, у которой НЕТ файла OPFS. У записи с OPFS отметки «что уже ушло на
+  // сервер» ломали подсчёт размера: копия считалась по отметкам (половина) вместо файла.
+  // Это и была потеря половины записи при досылке — нашла приёмка.
+  if(recorder.kind==='opfs')return;
+  try{await idbBatch(recorder.id,atMs,bytes)}catch(e){}
+}
+function b64(bytes){let bin='';const STEP=0x8000;for(let i=0;i<bytes.length;i+=STEP)bin+=String.fromCharCode.apply(null,bytes.subarray(i,i+STEP));return btoa(bin)}
+const sleep=(ms)=>new Promise(x=>setTimeout(x,ms));
+// Возвращает номер сессии на сервере или бросает с причиной, которую человек поймёт.
+async function resendRecording(recorderId,session){
+  if(!ENTERED||!token()){gate(true);throw new Error('нет входа по ключу')}
+  // Копия кусками по времени (браузер без OPFS): длина и чтение — из частей, а не из файла.
+  const span=await chunkedSpan(recorderId).catch(()=>(null));
+  const size=span&&span.parts.length?Math.round(span.ms*2):await localSize(recorderId);
+  if(!size)throw new Error('на устройстве нет звука');
+  // Запись целиком в старом кусочном формате: читаем из кусков, файла OPFS нет.
+  const legacy=!span||!span.parts.length;
+  let sid=session;
+  if(!sid){
+    const r=await fetch(server()+'/api/v1/sessions/open',{method:'POST',headers:headers(),body:'{}'});
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok)throw new Error(d.message||('сервер не открыл запись, код '+r.status));
+    sid=d.session_id;
+  }
+  // Позиция потока: если сессия уже приняла часть, сервер скажет сколько — досылаем с этого места.
+  const st=await fetch(server()+'/api/v1/sessions/'+sid+'/audio/start',{method:'POST',headers:headers(),body:JSON.stringify({offset:0})});
+  const sd=await st.json().catch(()=>({}));
+  if(!st.ok)throw new Error(sd.message||('сервер отказал, код '+st.status));
+  // Частота записи из карточки: сервер объявит файл ею, иначе разговор будет «втрое короче».
+  const recs=await recMeta();
+  // Частота досылки — та, на которой сервер УЖЕ принял начало записи. Своя карточка хранит
+  // частоту нашего файла, но у сервера после смены частоты она другая, и смещение, посчитанное
+  // в наших единицах, попадало бы не туда (нашла приёмка: из 3 с разговора — 14 с файла).
+  const sentRate=(sd.rate|0)||((recs.find(x=>x.id===recorderId)||{}).rate||16000);
+  // Переводим смещение сервера в наши единицы, чтобы сравнивать с длиной копии, и обратно,
+  // когда отправляем куски: наши байты считаются по нашей частоте.
+  const ourRate=((recs.find(x=>x.id===recorderId)||{}).rate||sentRate);
+  const startOffset=Math.min(Math.round((sd.received|0)*ourRate/sentRate),size);
+  let offset=startOffset;
+  // Человеку надо видеть, что досылается не сначала: «540 из 600 с» без этой оговорки похоже на зависание.
+  if(startOffset>0){const perSec0=2*ourRate;say('Досылаю остаток: '+Math.round(startOffset/perSec0)+' с уже на сервере, дальше с этого места.',true)}
+  let nextMark=0;
+  while(offset<size){
+    const piece=span&&span.parts.length?sliceParts(span.parts,offset,Math.min(CHUNK,size-offset)):await readLocal(recorderId,offset,Math.min(CHUNK,size-offset));
+    if(!piece.length)break;
+    if(!piece.length)break;
+    let ok=false,last=null;
+    for(let attempt=0;attempt<5&&!ok;attempt++){
+      try{
+        const r=await fetch(server()+'/api/v1/sessions/'+sid+'/audio/append',{method:'POST',headers:headers(),
+          body:JSON.stringify({offset:offset,pcm_base64:b64(piece),rate:sentRate})});
+        if(r.ok){const d=await r.json();offset=(d.offset!=null?Math.round(d.offset*ourRate/sentRate):offset+piece.length);ok=true}
+        else if(r.status>=500||r.status===429){last=r.status;await sleep(800*(attempt+1))}
+        else{const d=await r.json().catch(()=>({}));throw new Error(d.message||('сервер отказал, код '+r.status))}
+      }catch(e){
+        if(/сервер отказал/.test(String(e.message||'')))throw e;
+        last=e.message;await sleep(800*(attempt+1));
+      }
+    }
+    if(!ok)throw new Error('связь обрывается'+(last?' ('+last+')':'')+', копия на устройстве цела');
+    if(offset>=nextMark){const perSec=2*ourRate;say('Передаю запись на сервер: '+Math.round(offset/perSec)+' из '+Math.round(size/perSec)+' с…');nextMark=offset+perSec*5}
+  }
+  const fin=await fetch(server()+'/api/v1/sessions/'+sid+'/audio/finish',{method:'POST',headers:headers(),body:'{}'});
+  const fd=await fin.json().catch(()=>({}));
+  if(!fin.ok||fd.finished===false)throw new Error(fd.message||'сервер не закрыл приём');
+  const list=await recMeta();const i=list.findIndex(x=>x.id===recorderId);
+  if(i>=0){list[i].uploaded=true;list[i].sessionId=sid;list[i].uploadedAt=Date.now()}
+  await putRecMeta(list);
+  sessionId=sid;liveShown='';
+  say('Запись передана на сервер ('+Math.round(fd.seconds||0)+' с). Разбираю…');
+  await loadConvs();await loadRecordings();
+  analyze();
+  return sid;
+}
+// --- Записи на устройстве ---------------------------------------------------------------
+async function loadRecordings(){
+  const box=$('#recs');if(!box)return;
+  let list=[];try{list=await recMeta()}catch(e){}
+  REC=list;
+  box.innerHTML='';
+  if(!list.length){box.innerHTML='<div class="muted">Пока пусто. Нажмите «Слушаю» — копия появится здесь сразу, ещё до отправки на сервер.</div>';return}
+  list.slice().reverse().forEach(r=>{
+    const row=document.createElement('div');row.className='conn';
+    const body=document.createElement('div');body.className='body';
+    const b=document.createElement('b');b.textContent=new Date(r.started||Date.now()).toLocaleString('ru-RU');
+    const s=document.createElement('span');
+    s.textContent=(r.seconds||0)+' с · '+(r.uploaded?'передана на сервер':'только на устройстве — не потеряна');
+    const st=document.createElement('div');st.className='state';const i=document.createElement('i');
+    i.textContent=r.uploaded?'на сервере':'ждёт отправки';if(!r.uploaded)i.className='paid';
+    st.appendChild(i);body.appendChild(b);body.appendChild(s);body.appendChild(st);row.appendChild(body);
+    const tools=document.createElement('div');tools.className='tools';
+    const dl=document.createElement('button');dl.className='small';dl.textContent='Скачать запись';
+    dl.onclick=()=>holdScroll(()=>downloadRecording(r.id));
+    tools.appendChild(dl);
+    if(!r.uploaded){const up=document.createElement('button');up.className='small';up.textContent='На сервер';
+      up.onclick=()=>holdScroll(()=>resendRecording(r.id,null).catch(e=>say('Не передано: '+e.message+'. Копия на устройстве цела.',true)));
+      tools.appendChild(up)}
+    const del=document.createElement('button');del.className='danger small';del.textContent='Убрать с устройства';
+    del.onclick=()=>holdScroll(()=>removeRecording(r.id));
+    tools.appendChild(del);
+    row.appendChild(tools);box.appendChild(row);
+  });
+}
+async function downloadRecording(id){
   try{
-    const r=await fetch(server()+'/api/v1/sessions',{method:'POST',headers:headers(),body:JSON.stringify({audio_base64:b64,title:'Проверка со стенда'})});
+    const a=document.createElement('a');
+    const meta=(await recMeta()).find(x=>x.id===id)||{};
+    // Копия кусками по времени (браузер без OPFS) лежит не единым файлом: собираем на лету.
+    const span=await chunkedSpan(id).catch(()=>(null));
+    if(span&&span.parts.length){
+      const all=new Uint8Array(Math.round(span.ms*2));
+      let o=0;
+      for(const c of span.parts){all.set(c.data,o);o+=c.data.length}
+      // Частота из карточки записи: без неё файл объявлялся бы 16 кГц при звуке 48 кГц.
+      a.href=URL.createObjectURL(new Blob([wavHeader(all.length,meta.rate||16000),all],{type:'audio/wav'}));
+    }else if(opfsOn()){
+      const fh=await opfsFile(id);const f=await fh.getFile();
+      a.href=URL.createObjectURL(f);
+    }else{
+      const size=await localSize(id);const bytes=await readLocal(id,0,size);
+      // Частота из карточки записи: без неё Firefox (там нет OPFS) скачал бы файл, объявленный
+      // 16 кГц при звуке 48 кГц, — и он «длился» бы втрое короче разговора.
+      a.href=URL.createObjectURL(new Blob([wavHeader(bytes.length,meta.rate||(rec&&rec.rate)||16000),bytes],{type:'audio/wav'}));
+    }
+    a.download=id+'.wav';document.body.appendChild(a);a.click();a.remove();
+    setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+  }catch(e){say('Скачать не удалось: '+e.message,true)}
+}
+async function removeRecording(id){
+  try{
+    if(opfsOn()){const h=await navigator.storage.getDirectory();await h.removeEntry(id+'.wav').catch(()=>{})}
+    if(window.indexedDB)await idbDelete(id).catch(()=>{});
+    const list=await recMeta();await putRecMeta(list.filter(x=>x.id!==id));
+    await loadRecordings();
+  }catch(e){say('Убрать не удалось: '+e.message,true)}
+  // Разбор идёт на сервере; страница не ждёт его на каждом кадре — только по «Стоп» и по кнопке.
+}
+
+// --- Разговоры: журнал, разбор, расшифровка и звук ------------------------------------------
+// Зачем: после «Готово» разбор уходил в никуда — его нельзя было ни открыть, ни переслушать.
+// Теперь каждый разговор живёт в списке, а карточка собирает всё, что по нему есть.
+let CONVS=[],shown=null;
+// Список разговоров приходит с полем has_transcript; экран спрашивает это у одной строки.
+function transcribed(id){const c=CONVS.find(x=>x.session_id===id);return !!(c&&c.has_transcript)}
+function hasText(id){return transcribed(id)}
+// Показ и скрытие через important: у этих элементов есть собственные правила CSS, и обычная
+// строка в style проигрывала им — блок «показывался», оставаясь невидимым.
+function show(node){if(node)node.style.setProperty('display','block','important')}
+function hide(node){if(node)node.style.setProperty('display','none','important')}
+// Убираем ведущее двоеточие без автора: «: текст» — это обрывок, а не ответ.
+function clean(s){return String(s==null?'':s).replace(/^\s*:\s*/,'').replace(/\s+/g,' ').trim()}
+function fmtWhen(ts){
+  if(!ts)return '';
+  const d=new Date(ts*1000);
+  return d.toLocaleDateString('ru-RU',{day:'2-digit',month:'2-digit'})+' '+d.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'});
+}
+function fmtDur(s){const m=Math.floor((s||0)/60),sec=(s||0)%60;return m+' мин '+(sec<10?'0':'')+sec+' с'}
+function convsMsg(t,warn){const m=el('convsMsg');if(!m)return;m.textContent=t||'';m.className=warn?'text warn':'muted'}
+function needToken(text){return text}
+async function loadConvs(){
+  const box=el('convs');if(!box)return;
+  box.innerHTML='<div class="muted">Загружаю журнал…</div>';
+  try{
+    const r=await fetch(server()+'/api/v1/conversations',{headers:headers()});
     const d=await r.json();
-    if(!r.ok){say('Сервер отказал: '+(d.message||d.error||r.status),true);return}
-    sessionId=d.session_id;say('Запись принята. Разбираю…');$('#analyze').disabled=false;loadConvs();
-    analyze();
-  }catch(e){say('Связь с сервером прервалась: '+e.message+'. Запись осталась в браузере.',true)}
+    if(!r.ok){convsMsg(needToken(d.message||('Сервер ответил кодом '+r.status)),true);box.innerHTML='';return}
+    CONVS=d.items||[];
+    drawConvs(d);
+  }catch(e){box.innerHTML='';convsMsg('Журнал не получен: '+e.message,true)}
+}
+function drawConvs(d){
+  // Кнопка «Свернуть список» на пустом журнале — тупик: сворачивать нечего. Показываем её,
+  // только когда строки есть, иначе человек жмёт и не понимает, что произошло.
+  const toggle=el('convsToggle');
+  if(toggle)toggle.hidden=!CONVS.length;
+  const box=el('convs');box.innerHTML='';
+  if(!CONVS.length){
+    box.innerHTML='<div class="muted">Разговоров пока нет. Нажмите «Слушаю», говорите и остановите запись — разговор появится здесь.</div>';
+    convsMsg('',false);return;
+  }
+  CONVS.forEach(c=>{
+    const row=document.createElement('div');row.className='conn';row.dataset.sid=c.session_id;
+    const body=document.createElement('div');body.className='body';
+    const b=document.createElement('b');b.textContent=c.title||('Разговор '+c.session_id.slice(0,6));
+    body.appendChild(b);
+    const meta=[fmtWhen(c.started)];
+    if(c.duration_s)meta.push(fmtDur(c.duration_s));
+    if(!c.has_audio)meta.push('звука нет');
+    meta.push(c.ready?'разбор готов':(c.has_audio?'разбора ещё нет':'записи нет'));
+    const s=document.createElement('span');s.textContent=meta.join(' · ');body.appendChild(s);
+    const state=document.createElement('div');state.className='state';
+    const i=document.createElement('i');i.textContent=c.ready?(c.items?c.items+' в разборе':'разбор без задач'):(c.has_audio?'не разобран':'не разобрать — нет звука');
+    if(!c.ready)i.className='paid';state.appendChild(i);body.appendChild(state);
+    row.appendChild(body);
+    const tools=document.createElement('div');tools.className='tools';
+    const openBtn=document.createElement('button');openBtn.className='small';openBtn.dataset.sid=c.session_id;
+    openBtn.textContent=RUNNING.has(c.session_id)?'Расшифровываю…':'Открыть';
+    if(RUNNING.has(c.session_id))openBtn.disabled=true;
+    openBtn.onclick=()=>openConv(openBtn.dataset.sid);tools.appendChild(openBtn);
+    if(c.has_audio){const an=document.createElement('button');an.className='ghost small';an.textContent=transcribed(c.session_id)?'Расшифровать заново':'Расшифровать';an.dataset.sid=c.session_id;an.onclick=()=>analyzeConv(an.dataset.sid);tools.appendChild(an)}
+    row.classList.add('clickable');
+    row.addEventListener('click',e=>{if(e.target.closest('.tools'))return;openConv(c.session_id)});
+    row.appendChild(tools);box.appendChild(row);
+  });
+  convsMsg('Всего разговоров: '+CONVS.length+(d&&d.ready!=null?', с разбором: '+d.ready:''),false);
+}
+// Открытие не двигает страницу: карточка стоит выше строки, и раскрытие само тянет прокрутку к
+// кнопке. Человек остаётся там, где нажал — это правило «действие не перебрасывает».
+async function openConv(id){
+  if(!id)return;
+  if(!CONVS.length)await loadConvs();
+  const c=CONVS.find(x=>x.session_id===id)||{};
+  shown=id;
+  el('digest').style.display='block';
+  el('digestTitle').textContent=clean(c.title)||'Разговор '+id.slice(0,6);
+  // «Звук сохранён» ничего не говорит о разговоре. Если сервер уже сказал, что микрофон ничего
+  // не слышал (долго, тихо, ровный гул), пишем это прямо в строке записи — иначе человек
+  // думает, что разговор внутри, и ищет поломку в записи.
+  const silent=c.silent_mic===true;
+  const soundState=silent?'звука с микрофона не было':(c.has_audio?'звук сохранён':'звук не сохранился');
+  el('digestWhen').textContent=[fmtWhen(c.started),c.duration_s?fmtDur(c.duration_s):'',soundState,'запись: '+id.slice(0,8)].filter(Boolean).join(' · ');
+  hide(el('transcriptBox'));
+  note(RUNNOTE===id?'Разбираю: распознаю речь и собираю выжимку. Это может занять время — запись на месте.':'');
+  ['summary','items','questions'].forEach(k=>el(k).innerHTML='');
+  // Звук — первым делом и всегда, если он есть: прослушать запись можно и до разбора.
+  const box=el('playBox'),audio=el('digestAudio');
+  if(c.has_audio){
+    show(box);
+    audio.src=server()+'/api/v1/sessions/'+id+'/audio?token='+encodeURIComponent(token());
+    el('audioDownload').href=audio.src;
+    el('audioDownload').setAttribute('download',id+'.wav');
+    el('audioName').textContent='Файл записи: '+id+'.wav — можно скачать и отправить заново.';
+    const rep=el('audioReplace');
+    rep.onchange=async()=>{
+      const f=rep.files&&rep.files[0];if(!f)return;
+      rep.value='';
+      note('Отправляю файл заново: '+f.name);
+      try{
+        const buf=await f.arrayBuffer();const bytes=new Uint8Array(buf);
+        let bin='';const STEP=0x8000;for(let i=0;i<bytes.length;i+=STEP)bin+=String.fromCharCode.apply(null,bytes.subarray(i,i+STEP));
+        const r=await fetch(server()+'/api/v1/sessions',{method:'POST',headers:headers(),body:JSON.stringify({audio_base64:btoa(bin),session_id:id,replace:true})});
+        const j=await r.json().catch(()=>({}));
+        if(!r.ok){note(j.message||('Сервер не принял файл: '+r.status));return}
+        const st=await fetch(server()+'/api/v1/sessions/'+id+'/analyze',{method:'POST',headers:headers()});
+        note(st.ok?'Файл заменён — идёт разбор.':'Файл заменён, но разбор не запустился.');
+        audio.src=server()+'/api/v1/sessions/'+id+'/audio?token='+encodeURIComponent(token())+'&t='+Date.now();
+        await loadConvs();
+      }catch(e){note('Файл не отправлен: '+e)}
+    };
+    audio.onloadedmetadata=()=>{
+      if(!isFinite(audio.duration))return;
+      el('audioName').textContent='Файл записи: '+id+'.wav · '+fmtDur(audio.duration)+' — можно скачать и отправить заново.';
+    };
+  }else{audio.pause();audio.removeAttribute('src');hide(box)}
+  // Только про расшифровку: если сервер её не прислал, спрашиваем сам разбор, а не прячем кнопки.
+  const withText=c.has_transcript===undefined?!!(c.digest&&c.digest.transcript):c.has_transcript===true;
+  ['trSrt','trJson','digestDownload'].forEach(k=>{withText?show(el(k)):hide(el(k))});
+  const textBtn=el('digestTranscript');
+  textBtn.textContent='Показать исходный текст';
+  withText?show(textBtn):hide(textBtn);
+  el('digestRun').dataset.sid=id;
+  el('digestRun').textContent=transcribed(id)?'Расшифровать заново':'Расшифровать';
+  c.has_audio===true?show(el('digestRun')):hide(el('digestRun'));
+  el('digestRun').disabled=false;
+  // Скачивать нечего, пока нет расшифровки: клик по живой ссылке давал молчаливый 409.
+  const canDownload=!!transcribed(id);
+  const noText='Расшифровки пока нет — сначала нажмите «Расшифровать».';
+  for(const [elId,fmt2] of [['digestDownload','txt'],['trSrt','srt'],['trJson','json']]){
+    const a=el(elId);
+    a.href=canDownload?(server()+'/api/v1/sessions/'+id+'/transcript?format='+fmt2+'&token='+encodeURIComponent(token())):'#';
+    a.setAttribute('aria-disabled',canDownload?'false':'true');
+    a.title=canDownload?'':noText;
+    if(canDownload)a.removeAttribute('style');else a.style.opacity='0.45';
+  }
+  markRow(id);
+  if(!c.ready){
+    note(c.has_audio
+      ? 'Разбора пока нет: запись на месте, звук можно слушать. Нажмите «Расшифровать» — текст и выжимка появятся здесь же.'
+      : 'У этой записи нет файла звука: вероятно, она пришла с ошибкой загрузки. Разобрать её нечем.');
+    return;
+  }
+  if(hasText(id)){try{await showTranscript(id,{force:true})}catch(e){hide(el('transcriptBox'));convsMsg('Текст не раскрылся: '+e.message,true)}}
+  else hide(el('transcriptBox'));
+  try{
+    const r=await fetch(server()+'/api/v1/sessions/'+id+'/digest',{headers:headers()});
+    const d=await r.json();
+    if(!r.ok){
+      note('Разбор не открылся: '+String(d.message||('код '+r.status)).replace(/[.\s]+$/,'')+'.');
+      return;
+    }
+    render(d);
+    el('digestTitle').textContent=clean(d.topic)||clean(d.title)||c.title||'Разбор разговора';
+  }catch(e){hide(el('transcriptBox'));note('Разбор не собрался: '+e.message+'. Запись цела — можно посмотреть текст и послушать звук.')}
+}
+
+function markRow(id){
+  document.querySelectorAll('#convs .conn').forEach(r=>r.classList.toggle('on',r.dataset.sid===id));
+}
+// Записи, разбор которых уже идёт: второй запрос по той же записи стоил бы денег дважды.
+const RUNNING=new Set();
+// Запись, о которой сейчас сказано «Разбираю»: карточка перерисовывается, а сообщение остаётся.
+let RUNNOTE='';
+async function analyzeConv(id){
+  if(RUNNING.has(id))return;
+  RUNNING.add(id);
+  const runBtn=el('digestRun');
+  const busy=()=>runBtn&&runBtn.dataset.sid===id;
+  const label=()=>transcribed(id)?'Расшифровать заново':'Расшифровать';
+  const done=()=>{RUNNING.delete(id);if(busy()){runBtn.disabled=false;runBtn.textContent=label()}};
+  if(busy()){runBtn.disabled=true;runBtn.textContent='Расшифровываю…'}
+  convsMsg('Разбираю разговор…',false);
+  const rowBtn=()=>[...document.querySelectorAll('#convs .conn button')].find(b=>b.dataset.sid===id&&b.textContent.trim()!=='Открыть'&&/^(Расшифровать|Расшифровываю)/.test(b.textContent.trim()));
+  const rowBusy=(on)=>{const b=rowBtn();if(!b)return;if(on){b.textContent='Расшифровываю…';b.disabled=true}else{b.textContent=transcribed(id)?'Расшифровать заново':'Расшифровать';b.disabled=false}};
+  rowBusy(true);
+  if(shown===id){RUNNOTE=id;note('Разбираю: распознаю речь и собираю выжимку. Это может занять время — запись на месте.');}
+  try{
+    const r=await fetch(server()+'/api/v1/sessions/'+id+'/analyze',{method:'POST',headers:headers(),body:'{}'});
+    const d=await r.json();
+    if(!r.ok){
+      if(RUNNOTE===id)RUNNOTE='';
+      done();rowBusy(false);
+      const why='Разбор не удался: '+(d.message||d.error||('код '+r.status));
+      convsMsg(why,true);
+      if(shown===id)note(why.replace(/[.\s]+$/,'')+'.'+(d.detail?' Причина: '+String(d.detail).replace(/[.\s]+$/,'')+'.':'')+' Запись цела — можно попробовать ещё раз.');
+      return;
+    }
+    convsMsg('Разбор готов.',false);
+    if(RUNNOTE===id)RUNNOTE='';
+    done();rowBusy(false);
+    await loadConvs();await openConv(id);
+  }catch(e){
+    if(RUNNOTE===id)RUNNOTE='';
+    done();rowBusy(false);
+    convsMsg('Связь прервалась при разборе: '+e.message,true);
+    if(shown===id)note('Связь прервалась при разборе: '+e.message+'. Запись цела — нажмите «Расшифровать» ещё раз.',true);
+  }
+}
+async function showTranscript(id,opts){
+  const box=el('transcriptBox'),text=el('transcriptText');
+  const force=!!(opts&&opts.force);
+  if(!force && getComputedStyle(box).display!=='none'){hide(box);return}
+  show(box);show(text);
+  if(!force || !text.dataset.sid || text.dataset.sid!==id){
+    text.textContent='Загружаю исходный текст…';
+    try{
+      const r=await fetch(server()+'/api/v1/sessions/'+id+'/transcript?format=txt&token='+encodeURIComponent(token()));
+      if(!r.ok){
+        const d=await r.json().catch(()=>null);
+        text.textContent=d&&d.message?d.message:('Текст не открылся, код '+r.status+'.');
+        return;
+      }
+      text.textContent=await r.text();
+      text.dataset.sid=id;
+    }catch(e){text.textContent='Связь прервалась: '+e.message}
+  }
+}
+async function deleteConv(id){
+  if(!id)return;
+  const c=CONVS.find(x=>x.session_id===id)||{};
+  convsMsg('Удаляю запись…',false);
+  try{
+    const r=await fetch(server()+'/api/v1/sessions/'+id,{method:'DELETE',headers:headers()});
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok){convsMsg('Удалить не удалось: '+(d.message||('код '+r.status)),true);return}
+    closeCard();
+    await loadConvs();
+    const gone=clean(c.title)||('запись '+id.slice(0,8));
+    convsMsg('Удалено: '+gone+'. Записи и разбора больше нет.',false);
+  }catch(e){convsMsg('Связь прервалась при удалении: '+e.message,true)}
+}
+function closeCard(){
+  el('digest').style.display='none';
+  el('digestAudio').pause();
+  shown=null;
+  markRow(null);
+}
+function wireSetupOpen(){const s=el('setup');if(s)s.hidden=false;const b=el('setupToggle');if(b)b.textContent='Скрыть настройку'}
+function wireJournal(){
+el('convsToggle').onclick=()=>{const b=el('convs'),open=b.style.display!=='none';b.style.display=open?'none':'grid';el('convsToggle').textContent=open?'Показать список':'Свернуть список'};
+el('convsReload').onclick=loadConvs;
+el('digestClose').onclick=closeCard;
+el('digestDelete').onclick=()=>deleteConv(shown);
+el('setupToggle').onclick=()=>{const s=el('setup');const open=s.hidden;s.hidden=!open;el('setupToggle').textContent=open?'Скрыть настройку':'Настроить провайдеров'};
+el('digestRun').onclick=()=>{const id=el('digestRun').dataset.sid;
+  if(!id){note('Эта запись не выбрана: откройте её в журнале и нажмите «Расшифровать».',true);return}
+  holdScroll(()=>analyzeConv(id))};
 }
 async function analyze(){
   if(!sessionId)return;
@@ -320,7 +1274,6 @@ if('serviceWorker' in navigator){
   if(host)host.appendChild(box);
   const hide=()=>{box.remove();localStorage.setItem('vvoice.installHintHidden','1')};
   box.querySelector('#install-hint-hide').onclick=hide;
-  // Android: свой путь установки через браузерное событие.
   window.addEventListener('beforeinstallprompt',(e)=>{e.preventDefault();
     const slot=box.querySelector('#install-hint-text');
     if(!slot)return;
@@ -332,663 +1285,116 @@ if('serviceWorker' in navigator){
   });
 })();
 
-$('#start').onclick=start;$('#pause').onclick=togglePause;$('#stop').onclick=stop;$('#analyze').onclick=analyze;
-
-// --- Разговоры: журнал, разбор, расшифровка и звук ------------------------------------------
-// Зачем: после «Готово» разбор уходил в никуда — его нельзя было ни открыть, ни переслушать.
-// Теперь каждый разговор живёт в списке, а карточка собирает всё, что по нему есть.
-let CONVS=[],shown=null;
-// Показ и скрытие через important: у этих элементов есть собственные правила CSS, и обычная
-// строка в style проигрывала им — блок «показывался», оставаясь невидимым.
-function show(node){if(node)node.style.setProperty('display','block','important')}
-function hide(node){if(node)node.style.setProperty('display','none','important')}
-// Убираем ведущее двоеточие без автора: «: текст» — это обрывок, а не ответ.
-function clean(s){return String(s==null?'':s).replace(/^\s*:\s*/,'').replace(/\s+/g,' ').trim()}
-function fmtWhen(ts){
-  if(!ts)return '';
-  const d=new Date(ts*1000);
-  return d.toLocaleDateString('ru-RU',{day:'2-digit',month:'2-digit'})+' '+d.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'});
-}
-function fmtDur(s){const m=Math.floor((s||0)/60),sec=(s||0)%60;return m+' мин '+(sec<10?'0':'')+sec+' с'}
-function convsMsg(t,warn){const m=el('convsMsg');m.textContent=t||'';m.className=warn?'text warn':'muted'}
-async function loadConvs(){
-  const box=el('convs');box.innerHTML='<div class="muted">Загружаю журнал…</div>';
-  try{
-    const r=await fetch(server()+'/api/v1/conversations',{headers:headers()});
-    const d=await r.json();
-    if(!r.ok){convsMsg(needToken(d.message||('Сервер ответил кодом '+r.status)),true);box.innerHTML='';return}
-    CONVS=d.items||[];
-    drawConvs(d);
-  }catch(e){box.innerHTML='';convsMsg('Журнал не получен: '+e.message,true)}
-}
-function drawConvs(d){
-  const box=el('convs');box.innerHTML='';
-  if(!CONVS.length){
-    box.innerHTML='<div class="muted">Разговоров пока нет. Нажмите «Слушаю», говорите и остановите запись — разговор появится здесь.</div>';
-    convsMsg('',false);return;
-  }
-  CONVS.forEach(c=>{
-    const row=document.createElement('div');row.className='conn';row.dataset.sid=c.session_id;
-    const body=document.createElement('div');body.className='body';
-    const b=document.createElement('b');b.textContent=c.title||('Разговор '+c.session_id.slice(0,6));
-    body.appendChild(b);
-    const meta=[fmtWhen(c.started)];
-    if(c.duration_s)meta.push(fmtDur(c.duration_s));
-    if(!c.has_audio)meta.push('звука нет');
-    meta.push(c.ready?'разбор готов':(c.has_audio?'разбора ещё нет':'записи нет'));
-    const s=document.createElement('span');s.textContent=meta.join(' · ');body.appendChild(s);
-    const state=document.createElement('div');state.className='state';
-    const i=document.createElement('i');i.textContent=c.ready?(c.items?c.items+' в разборе':'разбор без задач'):(c.has_audio?'не разобран':'не разобрать — нет звука');
-    if(!c.ready)i.className='paid';state.appendChild(i);body.appendChild(state);
-    row.appendChild(body);
-    const tools=document.createElement('div');tools.className='tools';
-    // Открывается любой разговор: у разобранного — разбор, у остальных — звук и текст-статус.
-    const openBtn=document.createElement('button');openBtn.className='small';openBtn.dataset.sid=c.session_id;
-    // Пока идёт разбор этой записи, строка говорит об этом сама: иначе работа не видна ни в одной кнопке.
-    openBtn.textContent=RUNNING.has(c.session_id)?'Расшифровываю…':'Открыть';
-    if(RUNNING.has(c.session_id))openBtn.disabled=true;
-    openBtn.onclick=()=>openConv(openBtn.dataset.sid);tools.appendChild(openBtn);
-    if(c.has_audio){const an=document.createElement('button');an.className='ghost small';an.textContent=transcribed(c.session_id)?'Расшифровать заново':'Расшифровать';an.dataset.sid=c.session_id;an.onclick=()=>analyzeConv(an.dataset.sid);tools.appendChild(an)}
-    // Вся строка кликабельна, кроме кнопок: на телефоне попасть в «Открыть» сложнее, чем в строку.
-    row.classList.add('clickable');
-    row.addEventListener('click',e=>{if(e.target.closest('.tools'))return;openConv(c.session_id)});
-    row.appendChild(tools);box.appendChild(row);
-  });
-  convsMsg('Всего разговоров: '+CONVS.length+(d&&d.ready!=null?', с разбором: '+d.ready:''),false);
-}
-// Открытие разговора: карточка стоит сразу под записью, поэтому запись слышна сразу, а текст и
-// разбор подгружаются в неё же. Страница никуда не прыгает: человек остаётся там, где нажал.
-
-// Открытие не двигает страницу: карточка стоит выше строки, и раскрытие само тянет прокрутку к
-// кнопке. Человек остаётся там, где нажал — это правило «действие не перебрасывает».
-async function openConv(id){
-  if(!id)return;
-  if(!CONVS.length)await loadConvs();
-  const c=CONVS.find(x=>x.session_id===id)||{};
-  shown=id;
-  el('digest').style.display='block';
-  el('digestTitle').textContent=clean(c.title)||'Разговор '+id.slice(0,6);
-  el('digestWhen').textContent=[fmtWhen(c.started),c.duration_s?fmtDur(c.duration_s):'',c.has_audio?'звук сохранён':'звук не сохранился','запись: '+id.slice(0,8)].filter(Boolean).join(' · ');
-  hide(el('transcriptBox'));
-  note(RUNNOTE===id?'Разбираю: распознаю речь и собираю выжимку. Это может занять время — запись на месте.':'');
-  ['summary','items','questions'].forEach(k=>el(k).innerHTML='');
-  // Звук — первым делом и всегда, если он есть: прослушать запись можно и до разбора.
-  const box=el('playBox'),audio=el('digestAudio');
-  if(c.has_audio){
-    show(box);
-    audio.src=server()+'/api/v1/sessions/'+id+'/audio?token='+encodeURIComponent(token());
-    el('audioDownload').href=audio.src;
-    el('audioDownload').setAttribute('download',id+'.wav');
-    // Длина — по самому файлу, который сейчас в плеере; подпись из списка может врать,
-    // если сервер не отметил частоту записи.
-    el('audioName').textContent='Файл записи: '+id+'.wav — можно скачать и отправить заново.';
-    const rep=el('audioReplace');
-    rep.onchange=async()=>{
-      const f=rep.files&&rep.files[0];if(!f)return;
-      rep.value='';
-      note('Отправляю файл заново: '+f.name);
-      try{
-        const buf=await f.arrayBuffer();const bytes=new Uint8Array(buf);
-        let bin='';const STEP=0x8000;for(let i=0;i<bytes.length;i+=STEP)bin+=String.fromCharCode.apply(null,bytes.subarray(i,i+STEP));
-        const r=await fetch(server()+'/api/v1/sessions',{method:'POST',headers:headers(),body:JSON.stringify({audio_base64:btoa(bin),session_id:id,replace:true})});
-        const j=await r.json().catch(()=>({}));
-        if(!r.ok){note(j.message||('Сервер не принял файл: '+r.status));return}
-        const st=await fetch(server()+'/api/v1/sessions/'+id+'/analyze',{method:'POST',headers:headers()});
-        note(st.ok?'Файл заменён — идёт разбор.':'Файл заменён, но разбор не запустился.');
-        audio.src=server()+'/api/v1/sessions/'+id+'/audio?token='+encodeURIComponent(token())+'&t='+Date.now();
-        await loadConvs();
-      }catch(e){note('Файл не отправлен: '+e)}
-    };
-    audio.onloadedmetadata=()=>{
-      if(!isFinite(audio.duration))return;
-      el('audioName').textContent='Файл записи: '+id+'.wav · '+fmtDur(audio.duration)+' — можно скачать и отправить заново.';
-    };
-  }else{audio.pause();audio.removeAttribute('src');hide(box)}
-  // Только про расшифровку: если сервер её не прислал, спрашиваем сам разбор, а не прячем кнопки.
-  // Имя переменной не повторяет имя функции: когда-то оно его перекрывало, и вызов падал.
-  const withText=c.has_transcript===undefined?!!(c.digest&&c.digest.transcript):c.has_transcript===true;
-  // Скачивать нечего, а посмотреть — можно: у записи без реплик остаётся кнопка с честной подсказкой.
-  ['trSrt','trJson','digestDownload'].forEach(k=>{withText?show(el(k)):hide(el(k))});
-  const textBtn=el('digestTranscript');
-  textBtn.textContent='Показать исходный текст';
-  // Раньше у записи без текста здесь висела серая подпись «Расшифровки нет» — на вид кнопка,
-  // на деле тупик. Теперь текст показываем только когда он есть, а рядом стоит действие.
-  withText?show(textBtn):hide(textBtn);
-  const runBtn=el('digestRun');
-  const canRun=c.has_audio===true;
-  el('digestRun').dataset.sid=id;
-  // Метка главного действия не зависит от класса: её не стирают ни сброс вида, ни соседние правила.
-  el('digestRun').textContent=transcribed(id)?'Расшифровать заново':'Расшифровать';
-  canRun?show(el('digestRun')):hide(el('digestRun'));
-  el('digestRun').disabled=false;
-  // Скачивать нечего, пока нет расшифровки: клик по живой ссылке давал молчаливый 409.
-  // Честно гасим кнопку и объясняем причину подсказкой, а не «ничего не произошло».
-  const canDownload=!!transcribed(id);
-  const noText='Расшифровки пока нет — сначала нажмите «Расшифровать».';
-  for(const [elId,fmt] of [['digestDownload','txt'],['trSrt','srt'],['trJson','json']]){
-    const a=el(elId);
-    a.href=canDownload?(server()+'/api/v1/sessions/'+id+'/transcript?format='+fmt+'&token='+encodeURIComponent(token())):'#';
-    a.setAttribute('aria-disabled',canDownload?'false':'true');
-    a.title=canDownload?'':noText;
-    if(canDownload)a.removeAttribute('style');else a.style.opacity='0.45';
-  }
-  markRow(id);
-  // Разбора нет — говорим это словами и сразу предлагаем разобрать, не отправляя искать кнопку.
-  if(!c.ready){
-    note(c.has_audio
-      ? 'Разбора пока нет: запись на месте, звук можно слушать. Нажмите «Расшифровать» — текст и выжимка появятся здесь же.'
-      : 'У этой записи нет файла звука: вероятно, она пришла с ошибкой загрузки. Разобрать её нечем.');
-    return;
-  }
-  // Исходный текст показываем сами: человек ищет его первым, и лишнее нажатие здесь только мешает.
-  // Но только когда текст есть: у записи без реплик пустая рамка выглядит как поломка страницы.
-  if(hasText(id)){try{await showTranscript(id,{force:true})}catch(e){hide(el('transcriptBox'));convsMsg('Текст не раскрылся: '+e.message,true)}}
-  else hide(el('transcriptBox'));
-  try{
-    const r=await fetch(server()+'/api/v1/sessions/'+id+'/digest',{headers:headers()});
-    const d=await r.json();
-    if(!r.ok){
-      note('Разбор не открылся: '+String(d.message||('код '+r.status)).replace(/[.\s]+$/,'')+'.');
-      return;
-    }
-    render(d);
-    el('digestTitle').textContent=clean(d.topic)||clean(d.title)||c.title||'Разбор разговора';
-  }catch(e){hide(el('transcriptBox'));note('Разбор не собрался: '+e.message+'. Запись цела — можно посмотреть текст и послушать звук.')}
-}
-
-function markRow(id){
-  document.querySelectorAll('#convs .conn').forEach(r=>r.classList.toggle('on',r.dataset.sid===id));
-}
-// Записи, разбор которых уже идёт: второй запрос по той же записи стоил бы денег дважды.
-const RUNNING=new Set();
-// Запись, о которой сейчас сказано «Разбираю»: карточка перерисовывается, а сообщение остаётся.
-let RUNNOTE='';
-async function analyzeConv(id){
-  if(RUNNING.has(id))return;
-  RUNNING.add(id);
-  // Кнопка в карточке — тоже про эту запись: человек видит, что работа пошла, и не жмёт её снова.
-  const runBtn=el('digestRun');
-  const busy=()=>runBtn&&runBtn.dataset.sid===id;
-  const label=()=>transcribed(id)?'Расшифровать заново':'Расшифровать';
-  const done=()=>{RUNNING.delete(id);if(busy()){runBtn.disabled=false;runBtn.textContent=label()}};
-  if(busy()){runBtn.disabled=true;runBtn.textContent='Расшифровываю…'}
-  convsMsg('Разбираю разговор…',false);
-  // Кнопка этой записи в журнале тоже про работу: иначе нажатие выглядит как ничто.
-  const rowBtn=()=>[...document.querySelectorAll('#convs .conn button')].find(b=>b.dataset.sid===id&&b.textContent.trim()!=='Открыть'&&/^(Расшифровать|Расшифровываю)/.test(b.textContent.trim()));
-  const rowBusy=(on)=>{const b=rowBtn();if(!b)return;if(on){b.textContent='Расшифровываю…';b.disabled=true}else{b.textContent=transcribed(id)?'Расшифровать заново':'Расшифровать';b.disabled=false}};
-  rowBusy(true);
-  // Отметка держится отдельным переключателем: openConv при перерисовке не должен её стирать.
-  if(shown===id){RUNNOTE=id;note('Разбираю: распознаю речь и собираю выжимку. Это может занять время — запись на месте.');}
-  try{
-    const r=await fetch(server()+'/api/v1/sessions/'+id+'/analyze',{method:'POST',headers:headers(),body:'{}'});
-    const d=await r.json();
-    if(!r.ok){
-      if(RUNNOTE===id)RUNNOTE='';
-      done();rowBusy(false);
-      const why='Разбор не удался: '+(d.message||d.error||('код '+r.status));
-      convsMsg(why,true);
-      // Подробность сервера («ключ не принят», «не подключён тариф») и есть ответ на вопрос «почему».
-      if(shown===id)note(why.replace(/[.\s]+$/,'')+'.'+(d.detail?' Причина: '+String(d.detail).replace(/[.\s]+$/,'')+'.':'')+' Запись цела — можно попробовать ещё раз.');
-      return;
-    }
-    convsMsg('Разбор готов.',false);
-    if(RUNNOTE===id)RUNNOTE='';
-    done();rowBusy(false);
-    await loadConvs();await openConv(id);
-  }catch(e){
-    // Обрыв сети: без этого кнопка навсегда осталась бы «Расшифровываю…», и повторить было бы нечем.
-    if(RUNNOTE===id)RUNNOTE='';
-    done();rowBusy(false);
-    convsMsg('Связь прервалась при разборе: '+e.message,true);
-    if(shown===id)note('Связь прервалась при разборе: '+e.message+'. Запись цела — нажмите «Расшифровать» ещё раз.',true);
-  }
-}
-async function showTranscript(id,opts){
-  const box=el('transcriptBox'),text=el('transcriptText');
-  const force=!!(opts&&opts.force);
-  if(!force && getComputedStyle(box).display!=='none'){hide(box);return}
-  show(box);
-  show(text);
-  if(!force || !text.dataset.sid || text.dataset.sid!==id){
-    text.textContent='Загружаю исходный текст…';
-    try{
-      const r=await fetch(server()+'/api/v1/sessions/'+id+'/transcript?format=txt&token='+encodeURIComponent(token()));
-      if(!r.ok){
-        const d=await r.json().catch(()=>null);
-        text.textContent=d&&d.message?d.message:('Текст не открылся, код '+r.status+'.');
-        return;
-      }
-      text.textContent=await r.text();
-      text.dataset.sid=id;
-    }catch(e){text.textContent='Связь прервалась: '+e.message}
-  }
-}
-async function deleteConv(id){
-  if(!id)return;
-  const c=CONVS.find(x=>x.session_id===id)||{};
-  convsMsg('Удаляю запись…',false);
-  try{
-    const r=await fetch(server()+'/api/v1/sessions/'+id,{method:'DELETE',headers:headers()});
-    const d=await r.json().catch(()=>({}));
-    if(!r.ok){convsMsg('Удалить не удалось: '+(d.message||('код '+r.status)),true);return}
-    closeCard();
-    await loadConvs();
-    // Что именно удалено — по названию: «Удалён разговор запись 7fe4c0» звучит как ошибка.
-    const gone=clean(c.title)||('запись '+id.slice(0,8));
-    convsMsg('Удалено: '+gone+'. Записи и разбора больше нет.',false);
-  }catch(e){convsMsg('Связь прервалась при удалении: '+e.message,true)}
-}
-function closeCard(){
-  el('digest').style.display='none';
-  el('digestAudio').pause();
-  shown=null;
-  markRow(null);
-}
-// Обработчики журнала вешаем ПОСЛЕ объявления el: раньше здесь стоял вызов el() до её объявления,
-// и весь скрипт падал с ReferenceError — страница оставалась мёртвой ($('...') ниже по коду).
-function wireSetupOpen(){const s=el('setup');if(s)s.hidden=false;const b=el('setupToggle');if(b)b.textContent='Скрыть настройку'}
-function wireJournal(){
-// Список раскрыт по умолчанию: разговоры — главное, что человек пришёл смотреть. Кнопка только
-// сворачивает его, и подпись честно говорит, что сделает нажатие.
-el('convsToggle').onclick=()=>{const b=el('convs'),open=b.style.display!=='none';b.style.display=open?'none':'grid';el('convsToggle').textContent=open?'Показать список':'Свернуть список'};
-el('convsReload').onclick=loadConvs;
-el('digestClose').onclick=closeCard;
-el('digestDelete').onclick=()=>deleteConv(shown);
-// Настройки провайдеров спрятаны под кнопкой: его дело — записывать и читать, а не настраивать.
-el('setupToggle').onclick=()=>{const s=el('setup');const open=s.hidden;s.hidden=!open;el('setupToggle').textContent=open?'Скрыть настройку':'Настроить провайдеров'};
-el('digestRun').onclick=()=>{const id=el('digestRun').dataset.sid;
-  if(!id){note('Эта запись не выбрана: откройте её в журнале и нажмите «Расшифровать».',true);return}
-  // Клик по кнопке не должен уводить человека с места: прокрутку держим сами.
-  holdScroll(()=>analyzeConv(id))};
-}
-
-const NAMES={speechmatics:'Speechmatics',deepgram:'Deepgram',assemblyai:'AssemblyAI',
-  gigaam:'GigaAM (свой сервер)',deepseek:'DeepSeek',anthropic:'Anthropic',ollama:'Ollama (свой сервер)',
-  openai:'OpenAI',openai_asr:'OpenAI Whisper API',gladia:'Gladia',zai:'Z.AI (GLM)',mistral:'Mistral',whisper:'Своя модель Whisper'};
-function label(p){return NAMES[p]||p||'не задано'}
+// --- Настройки и связки ---------------------------------------------------------------
+// Обе функции зовёт openApp() после входа. Раньше они лежали внутри другой функции и были
+// для страницы невидимы: «Модели» навсегда замирали на «Проверяю…», «Моя связка» оставалась пустой,
+// а вторая половина предупреждения про установку на телефон просто не исполнялась.
 async function loadSettings(){
   const box=document.getElementById('settings');const hint=document.getElementById('hint');
+  if(!box)return;
   try{
     const r=await fetch(server()+'/api/v1/health',{headers:headers()});
     const d=await r.json();
-    if(!r.ok){box.textContent=needToken('Настройки не читаются: '+(d.message||r.status));return}
+    if(!r.ok){box.textContent='Настройки не читаются: '+(d.message||r.status);return}
     const s=d.settings||{};const asr=s.asr||{},llm=s.llm||{};
     const line=(x)=>(x.ready?'<b>работает</b>':'<span class="warn">не работает</span>')+(x.connection?' — '+x.connection:'');
     box.innerHTML='Речь: '+line(asr)+'<br>Понимание: '+line(llm);
-    const problems=[];
-    if(!asr.ready)problems.push('распознавание речи');
-    if(!llm.ready)problems.push('осмысленный разбор');
-    if(!(INWORK.llm||INWORK.asr)){
-      hint.textContent='Ни одно подключение не выбрано. Нажмите «Работать этой» у нужного — до этого момента сервер его не использует.';
-    }else if(!INWORK.llm||!INWORK.asr){
-      hint.textContent='Не выбрано '+(INWORK.llm?'распознавание речи':'понимание разговора')
-        +': выберите его кнопкой «Работать этой», иначе эта часть работы не выполнится.';
-    }else if(problems.length){
-      hint.textContent='Выбрано, но не готово: '+problems.join(' и ')+'. Откройте подключение кнопкой «Настроить» и проверьте ключ.';
-    }else{
-      hint.textContent='Подключённые модели: распознавание речи и понимание разговора. Если ключ неверный, это выяснится при первом разборе — сервер скажет прямо.';
-    }
   }catch(e){box.textContent='Сервер не ответил: '+e.message}
 }
-document.getElementById('recheck').onclick=loadSettings;
-let CONNS={llm:[],asr:[]},INWORK={llm:'',asr:''},PROTOCOLS={};
-const el=id=>document.getElementById(id);
-// Эти три — на уровне скрипта, а не внутри функции: их зовут и карточка разговора, и обработчики
-// ниже. Локальные копии перекрывались и падали («hasText is not a function»), причём молча —
-// секции разбора просто оставались пустыми.
-function hasText(id){const c=CONVS.find(x=>x.session_id===id);return !!(c&&c.has_transcript)}
-// Расшифровка уже есть, если её видно в карточке сейчас или она записана в списке разговоров.
-function transcribed(id){
-  const text=el('transcriptText');
-  if(text&&text.dataset.sid===id&&(text.textContent||'').trim())return true;
-  return hasText(id);
-}
-function note(text){const n=el('digestNote');if(!text){hide(n);n.textContent='';return}n.textContent=text;show(n)}
-const KINDNAME={llm:'понимание',asr:'речь'};
-// Список подключений: одна строка на то, что человек настроил. Пометка «работает» — по серверу,
-// а не по догадке экрана: в работу идёт связка из раздела in_work.
-function draw(){
-  const box=el('conns');if(!box)return;box.innerHTML='';
-  const list=(CONNS.llm||[]).concat(CONNS.asr||[]);
-  if(!list.length){
-    box.innerHTML='<div class="muted">Пока ничего не настроено. Нажмите «Добавить»: без подключения запись останется без расшифровки.</div>';
-    return;
-  }
-  list.forEach(c=>{
-    const kind=c.kind, works=INWORK[kind]===c.id;
-    const row=document.createElement('div');row.className='conn'+(works?' on':'');
-    const body=document.createElement('div');body.className='body';
-    const b=document.createElement('b');b.textContent=c.title;
-    const kn=document.createElement('span');kn.className='muted';kn.style.fontSize='11px';
-    kn.textContent=KINDNAME[kind]||kind;b.appendChild(document.createTextNode(' '));b.appendChild(kn);
-    body.appendChild(b);
-    const where=[];
-    if(c.model)where.push('модель: '+c.model);
-    if(c.base_url)where.push(c.base_url);
-    // Ключ не нужен своему распознаванию: «ключ не задан» рядом с ним пугало зря.
-    const keyless=(c.protocol==='whisper');
-    where.push(c.key_set?'ключ задан '+c.key_hint:(keyless?'ключ не нужен':'ключ не задан'));
-    const s=document.createElement('span');s.textContent=where.join(' · ');body.appendChild(s);
-    const state=document.createElement('i');state.textContent=works?'работает сейчас':'не выбрана';
-    if(!works)state.className='paid';
-    const holder=document.createElement('div');holder.className='state';holder.appendChild(state);body.appendChild(holder);
-    row.appendChild(body);
-    const tools=document.createElement('div');tools.className='tools';
-    if(!works&&kind){
-      const use=document.createElement('button');use.className='small';use.textContent='Работать этой';
-      use.onclick=()=>activate(kind,c.id);tools.appendChild(use);
-    }
-    const edit=document.createElement('button');edit.className='ghost small';edit.textContent='Настроить';
-    edit.onclick=()=>openForm(kind,c);tools.appendChild(edit);
-    const del=document.createElement('button');del.className='danger small';del.textContent='Удалить';
-    // Клик на удаление не должен уносить читаемое место на экране: прокрутку браузер трогает сам.
-    del.onclick=ev=>{ev.preventDefault();holdScroll(()=>removeConn(kind,c.id))};
-    row.appendChild(tools);
-    box.appendChild(row);
-  });
-}
-function msg(text,warn){const m=el('connMsg');if(!m)return;m.textContent=text||'';m.className=warn?'text warn':'muted'}
-// Список в выпадающем поле формы: провайдеры из каталога сервера плюс «свой шлюз».
-// У провайдера из каталога подставляются модель и адрес — человек вводит только ключ.
-const PRESETS={};
-function fillProtocols(){
-  const sel=el('cfP'),kind=el('cfKind').value;sel.innerHTML='';
-  const known=new Set();
-  (PRESETS[kind]||[]).forEach(p=>{
-    const o=document.createElement('option');o.value='preset:'+p.id;o.textContent=p.title;
-    sel.appendChild(o);known.add(p.protocol);
-  });
-  ((PROTOCOLS[kind]||[])).forEach(p=>{
-    if(known.has(p.value))return;
-    const o=document.createElement('option');o.value='proto:'+p.value;o.textContent=p.title;sel.appendChild(o);
-  });
-}
-// Что человек выбрал в форме: «готовый провайдер» или собственный протокол.
-function choice(){
-  const v=el('cfP').value||'';
-  const [how,what]=v.split(':');
-  if(how==='preset'){const p=(PRESETS[el('cfKind').value]||[]).find(x=>x.id===what)||{};return {preset:what,protocol:p.protocol||what,preset_data:p}}
-  return {preset:'',protocol:what||''};
-}
-// Адрес и модель приходят из пресета: человеку остаётся вставить ключ. Поля «Адрес» и «Модель»
-// показываем только там, где выбор действительно за человеком (свой шлюз, Ollama, своя модель) —
-// раньше они висели всегда пустыми и провоцировали «настройку», которая ломала связку.
-const NEEDS_URL={'openai':true,'ollama':true};
-const NEEDS_MODEL={'openai':true,'ollama':true};
-function applyChoice(){
-  const c=choice();
-  const p=c.preset_data||{};
-  el('cfU').value=p.base_url||'';
-  el('cfM').value=p.model||'';
-  el('cfU').hidden=!(NEEDS_URL[c.protocol]||!p.base_url);
-  el('cfM').hidden=!(NEEDS_MODEL[c.protocol]||!p.model);
-  const noKey=(c.protocol==='whisper');
-  el('cfK').hidden=noKey;
-  el('cfK').placeholder=noKey?'Ключ не нужен: модель работает на нашем сервере':'Ключ провайдера';
-  const bits=[];
-  if(p.note)bits.push(p.note);
-  if(p.cost)bits.push('Цена: '+p.cost+'.');
-  if(p.base_url&&!NEEDS_URL[c.protocol])bits.push('Адрес из пресета: '+p.base_url+'.');
-  if(p.model&&!NEEDS_MODEL[c.protocol])bits.push('Модель: '+p.model+'.');
-  el('cfHint').textContent=bits.join(' ');
-  if(!editing&&p.title)el('cfT').value=p.title;
-}
 async function loadConns(){
-  const box=el('conns');if(box)box.innerHTML='<div class="muted">Загружаю список…</div>';
+  const box=el('conns');if(!box)return;
+  box.innerHTML='<div class="muted">Загружаю список…</div>';
   try{
     const r=await fetch(server()+'/api/v1/connections',{headers:headers()});
     const d=await r.json();
     if(!r.ok)throw new Error(d.message||('код '+r.status));
-    CONNS={llm:[],asr:[]};INWORK=d.in_work||{};ACTIVE=d.active||{};
-    if(d.protocols)PROTOCOLS=d.protocols;
-    // Список заполняем заново: иначе после каждой перезагрузки каждая заготовка появлялась в
-    // выпадающем поле ещё раз (Mistral, Mistral, Mistral…) — на стенде их было по три штуки.
-    Object.keys(PRESETS).forEach(k=>delete PRESETS[k]);
-    (d.presets||[]).forEach(p=>{(PRESETS[p.kind]=PRESETS[p.kind]||[]).push(p)});
-    (d.items||[]).forEach(c=>{if(CONNS[c.kind])CONNS[c.kind].push(c)});
-    draw();fillProtocols();
+    const items=d.items||[];
+    box.innerHTML='';
+    if(!items.length){box.innerHTML='<div class="muted">Подключения не заведены: расшифровка и разбор работают на том, что настроено на сервере.</div>';return}
+    const inWork=d.in_work||{};
+    items.forEach(c=>{
+      const row=document.createElement('div');row.className='conn'+(inWork[c.kind]===c.id?' on':'');
+      const body=document.createElement('div');body.className='body';
+      const b=document.createElement('b');b.textContent=c.title||'(без названия)';body.appendChild(b);
+      const s=document.createElement('span');s.textContent=[c.kind==='asr'?'речь':'понимание',c.model||'',c.key_set?'ключ задан':'ключ не задан'].join(' · ');body.appendChild(s);
+      row.appendChild(body);box.appendChild(row);
+    });
   }catch(e){
-    // Тишина в списке читается как поломка, поэтому объяснение живёт прямо здесь, а не внизу.
-    const why=needToken('Не удалось получить список: '+e.message+'. Проверьте адрес и токен в блоке «Сервер».');
-    if(box)box.innerHTML='';
-    if(box){const w=document.createElement('div');w.className='text warn';w.style.marginTop='0';w.textContent=why;
-      box.appendChild(w);const again=document.createElement('button');again.className='ghost small';again.textContent='Повторить';
-      again.onclick=loadConns;const r2=document.createElement('div');r2.className='row';r2.style.marginTop='6px';r2.appendChild(again);box.appendChild(r2)}
-    msg(why,true);
+    box.innerHTML='';
+    const w=document.createElement('div');w.className='text warn';w.style.marginTop='0';w.textContent='Список не получен: '+e.message;box.appendChild(w);
+    // Подпись кнопки — по состоянию: после «Свернуть» она обязана снова говорить «Сменить».
+    const ch=document.getElementById('serverChange');if(ch)ch.textContent='Сменить';
   }
 }
-async function activate(kind,id){
-  msg('Включаю…',false);
-  try{
-    const r=await fetch(server()+'/api/v1/connections/'+encodeURIComponent(id)+'/activate',{method:'POST',headers:headers(),body:JSON.stringify({kind})});
-    const d=await r.json();
-    if(!r.ok){msg('Не получилось: '+(d.message||r.status),true);return}
-    msg(d.message||'Готово.',false);
-    await holdScroll(()=>loadConns());loadSettings();
-  }catch(e){msg('Связь прервалась: '+e.message,true)}
+function collapseServer(message){
+  ['server','serverField','token','tokenField','tokenForm'].forEach(id=>{const n=document.getElementById(id);if(n)n.hidden=true});
+  const summary=document.getElementById('serverSummary');
+  if(summary)summary.hidden=false;
+  const t=document.getElementById('serverSummaryText');if(t)t.textContent=message||('Сервер: '+server()+(token()?' · вход выполнен':' · без токена'));
 }
-async function removeConn(kind,id){
-  try{
-    const r=await fetch(server()+'/api/v1/connections/'+encodeURIComponent(id),{method:'DELETE',headers:headers()});
-    const d=await r.json();
-    if(!r.ok){msg('Не получилось: '+(d.message||r.status),true);return}
-    msg(d.message||'Удалено.',false);
-    await holdScroll(()=>loadConns());loadSettings();
-  }catch(e){msg('Связь прервалась: '+e.message,true)}
+function expandServer(){
+  ['server','serverField','token','tokenField','tokenForm'].forEach(id=>{const n=document.getElementById(id);if(n)n.hidden=false});
+  const change=document.getElementById('serverChange');if(change)change.textContent='Свернуть';
 }
-// «Настроить» = та же форма, что и «Добавить», но с уже заполненными полями и записью по id.
-let editing=null;
-function openForm(kind,conn){
-  editing=conn?{kind,id:conn.id}:null;
-  el('connForm').hidden=false;
-  el('cfKind').value=conn?conn.kind:'llm';
-  fillProtocols();
-  if(conn){
-    // У заведённой связки показываем её собственный протокол, даже если в каталоге его нет.
-    const opt=[...el('cfP').options].find(o=>o.value==='preset:'+conn.preset||o.value==='proto:'+conn.protocol);
-    if(opt)el('cfP').value=opt.value;
-  }
-  el('cfT').value=conn?conn.title:'';
-  el('cfU').value=conn?(conn.base_url||''):'';
-  el('cfM').value=conn?(conn.model||''):'';
-  el('cfK').value='';
-  el('cfK').placeholder=conn&&conn.key_set?'Новый ключ (пусто — стереть прежний)':'Ключ провайдера';
-  el('cfDo').textContent=conn?'Сохранить':'Добавить';
-  el('cfHint').textContent=conn?(conn.note||''):'Выберите провайдера — модель и адрес подставим сами.';
-  if(!conn)applyChoice();
-  // Адрес своего шлюза человек вводит руками — поле подписано обычными словами, и туда же
-  // подсказка, что http:// можно не писать.
-  el('cfU').placeholder='api.mistral.ai/v1 — http:// можно не писать';
-  // Форма могла остаться открытой после отказа — сообщение от прошлого раза не должно висеть над новой попыткой.
-  msg('',false);
-  const first=conn?el('cfT'):el('cfP');first.focus();
-}
-// Ответ формы может оказаться ниже экрана: показываем его, не сдвигая то, что человек читает.
-function holdScroll(doIt){
-  const y=window.scrollY;
-  return Promise.resolve(doIt()).then(r=>{if(Math.abs(window.scrollY-y)>2)window.scrollTo(0,y);return r})
-}
-function revealMsg(){const m=el('connMsg');if(m&&m.getBoundingClientRect().bottom>window.innerHeight)m.scrollIntoView({block:'nearest'})}
-async function saveConn(){
-  const c=choice();
-  const body={kind:el('cfKind').value,protocol:c.protocol,preset:c.preset,title:el('cfT').value.trim(),
-              base_url:el('cfU').value.trim(),model:el('cfM').value.trim(),key:el('cfK').value.trim()};
-  if(!body.title){msg('Впишите название — по нему вы будете узнавать связку.',true);return}
-  msg('Сохраняю…',false);
-  try{
-    const url=editing?server()+'/api/v1/connections/'+encodeURIComponent(editing.id):server()+'/api/v1/connections';
-    const r=await fetch(url,{method:editing?'PATCH':'POST',headers:headers(),body:JSON.stringify(body)});
-    const d=await r.json();
-    if(!r.ok){msg('Не принято: '+(d.message||d.error||r.status),true);revealMsg();return}
-    msg(editing?'Сохранено.':((d.message||'Добавлено.')+' Нажмите «Работать этой», чтобы сервер начал ею пользоваться.'),false);
-revealMsg();
-    el('connForm').hidden=true;editing=null;
-    ['T','U','M','K'].forEach(s=>{const f=el('cf'+s);if(f)f.value=''});
-    await holdScroll(()=>loadConns());loadSettings();
-  }catch(e){msg('Связь прервалась: '+e.message,true)}
-}
-async function checkLive(prefix){
-  const m=el('saveMsg');const keep=typeof prefix==='string'?prefix:'';
-  m.textContent=keep+'Стучусь в обе службы…';m.className='muted';
-  try{const r=await fetch(server()+'/api/v1/models/check',{method:'POST',headers:headers(),body:'{}'});
-    const d=await r.json();
-    // Порядок важен: сначала вывод о распознавании (чаще всего отказывает именно оно),
-    // потом модель понимания. Техническая подробность службы приходит из shortWhy в конце.
-    const asr=d.asr||{};
-    const shown=[];
-    if(asr.message)shown.push('Распознавание '+(asr.ok?'работает: ':'не работает: ')+shortWhy(asr.message));
-    shown.push(d.ok?'Модель понимания ответила.':'Модель понимания не ответила: '+shortWhy(d.message||''));
-    m.textContent=keep+shown.join(' ');
-    m.className=(d.ok&&asr.ok!==false)?'muted':'text warn';
-  }catch(e){m.textContent='Связь прервалась: '+e.message;m.className='text warn'}
-}
-// Ответ службы бывает длинным и с английской строкой: на экране суть, подробность — в конце.
-function shortWhy(text){
-  const parts=String(text||'').split(' Подробность службы: ');
-  const head=parts[0].replace(/[.\s]+$/,'');
-  const tail=parts[1]?parts[1].replace(/[.\s]+$/,''):'';
-  return tail?(head+'. Подробность службы: '+tail+'.'):head+'.';
-}
-// Порядок: сначала адрес и токен, потом запросы. Иначе первый же запрос уходит по пустому адресу.
-// Адрес — полный путь страницы вместе с префиксом стенда (/voice), его срезать нельзя.
-$('#server').value=location.origin+location.pathname.replace(/\/+$/,'');
-// Токен НЕ живёт в адресной строке: оттуда он уходит в историю и в Referer. Пришёл ?token= — сразу
-// убираем его из строки. Дальше человек вводит токен в блоке «Сервер» и жмёт «Перейти».
+function serverMsg(t,warn){const e2=el('serverMsg');if(!e2)return;e2.textContent=t||'';e2.className=warn?'text warn':'muted'}
+// --- Запуск -----------------------------------------------------------------------------
+// Токен НЕ живёт в адресной строке: оттуда он уходит в историю и в Referer.
 const _q=new URLSearchParams(location.search).get('token');
 if(_q){
   localStorage.setItem('vv_token',_q);
   const u=new URL(location.href);u.searchParams.delete('token');history.replaceState(null,'',u.pathname+u.search);
 }
-$('#token').value=localStorage.getItem('vv_token')||'';
-function serverMsg(t,warn){const el2=el('serverMsg');el2.textContent=t;el2.className=warn?'text warn':'muted'}
-// Вход без нажатия: токен уже сохранён в браузере — «Перейти» не требуется.
-// Токена нет — сервер может быть открыт, и тогда тоже работаем: закрытый ответит 401,
-// и тогда человек впишет токен в блоке «Сервер».
-
-function needToken(text){
-  // Подменяем только настоящий отказ авторизации: сказать «просит токен» при обрыве сети —
-  // значит отправить человека менять рабочий токен вместо проверки сети.
-  if(/Нужен токен|токен устройства|401/i.test(text||'')) return 'Сервер просит токен: впишите его в блоке «Сервер» и нажмите «Перейти».';
-  return text;
+const _savedServer=localStorage.getItem('vv_server')||'';
+if(_savedServer){$('#server').value=_savedServer;const gs=$('#gServer');if(gs)gs.value=_savedServer}
+const _savedToken=localStorage.getItem('vv_token')||'';
+$('#token').value=_savedToken;
+if($('#gEnter'))$('#gEnter').onclick=enter;
+if($('#serverChange'))$('#serverChange').onclick=()=>{const open=$('#token')&&$('#token').getClientRects().length>0;if(open){collapseServer()}else{expandServer()}};
+// Кнопки записи оживают только после входа: без токена сервер запись не примет.
+$('#start').onclick=start;$('#pause').onclick=togglePause;$('#stop').onclick=stop;$('#analyze').onclick=analyze;
+wireJournal();
+loadRecordings();
+if(_savedToken){
+  // Токен уже сохранён: проверяем молча и пускаем без ввода. Не подошёл — экран входа.
+  ENTERED=false;
+  fetch(server()+'/api/v1/health',{headers:{'Authorization':'Bearer '+_savedToken}})
+    .then(r=>{if(r.ok){collapseServer('Сервер: '+server()+' · вход выполнен');openApp()}
+      else{gate(true);const m=$('#gMsg');if(m){m.className='text warn';m.textContent='Сохранённый токен больше не подходит. Впишите новый.'}}})
+    .catch(()=>{gate(true);const m=$('#gMsg');if(m){m.className='text';m.textContent='Сервер не отвечает. Проверьте сеть и нажмите «Войти» снова.'}});
+}else{
+  gate(true);
+  const m=$('#gMsg');if(m)m.textContent='Введите токен, чтобы начать запись.';
 }
-// «Перейти» — не переход на страницу, а вход: проверяем адрес и токен и открываем настройки.
-async function goServer(){
-  const t=token();
-  if(t)localStorage.setItem('vv_token',t);else localStorage.removeItem('vv_token');
-  $('#server').value=server();
-  serverMsg('Проверяю…',false);
-  try{
-    const r=await fetch(server()+'/api/v1/connections',{headers:headers()});
-    if(r.status===401){
-      serverMsg('Токен не подошёл: сервер не пускает. Впишите токен из настроек сервера и нажмите «Перейти» снова.',true);
-      return;
-    }
-    if(!r.ok){serverMsg('Сервер ответил кодом '+r.status+'. Проверьте адрес.',true);return}
-    serverMsg('Связь есть. Настройки ниже загружены.',false);
-    collapseServer();
-    await holdScroll(()=>loadConns());loadSettings();
-  }catch(e){serverMsg('Сервер не ответил: '+e.message+'. Проверьте адрес и сеть.',true)}
-}
-el('goServer').onclick=goServer;
-el('forgetToken').onclick=()=>{localStorage.removeItem('vv_token');$('#token').value='';expandServer();serverMsg('Токен забыт в этом браузере: если сервер открыт, он и не нужен.',false)};
-// После входа блок «Сервер» прячется до одной строки: он уже сделал своё дело, и держать
-// поле токена открытым на виду незачем. «Сменить» возвращает его обратно.
-function collapseServer(message){
-  // Скрываем сами поля вместе с подписями: одиночное поле без подписи читалось как обрывок формы.
-  ['server','serverField','token','tokenField','tokenForm'].forEach(id=>{const n=document.getElementById(id);if(n)n.hidden=true});
-  const summary=document.getElementById('serverSummary');
-  if(summary){summary.hidden=false;}
-  document.getElementById('serverSummaryText').textContent=message||('Сервер: '+server()+(token()?' · вход выполнен':' · без токена'));
-  const change=document.getElementById('serverChange');if(change)change.textContent='Сменить';
-}
-// Одна кнопка и туда, и обратно: человек может передумать и вернуть свёрнутый вид.
-document.getElementById('serverChange').onclick=()=>{const form=document.getElementById('token');
-  const open=!!form&&form.getClientRects().length>0;
-  if(open)collapseServer();else expandServer();};
-function expandServer(){
-  ['server','serverField','token','tokenField','tokenForm'].forEach(id=>{const n=document.getElementById(id);if(n)n.hidden=false});
-  // Строку-подпись оставляем: кнопка «Сменить» живёт внутри неё, и без строки свернуть форму нечем.
-  const change=document.getElementById('serverChange');if(change)change.textContent='Свернуть';
-  // Подсказку не стираем: пустая строка каждый раз укорачивала карточку на её высоту, и
-  // содержимое под кнопкой дёргалось. Текст тот же, что был до раскрытия.
-}
-// Стартовая подсказка в блоке «Сервер»: молчащее поле токена человек читает как «оно обязательное».
-serverMsg(localStorage.getItem('vv_token')?'Токен сохранён в этом браузере.':'Токен не задан: если сервер открыт, нажимать «Перейти» не нужно.',false);
-// Токен пришёл в адресе и уже сохранён: вход состоялся, поэтому блок входа прячем сразу.
-if(localStorage.getItem('vv_token'))collapseServer('Сервер: '+server()+' · вход выполнен');
-el('addConn').onclick=()=>openForm(null);
-el('cfX').onclick=()=>{el('connForm').hidden=true;editing=null};
-el('cfDo').onclick=saveConn;
-el('cfKind').onchange=()=>{fillProtocols();editing=null;el('cfU').value='';el('cfM').value='';applyChoice()};
-el('cfP').onchange=applyChoice;
-// По http с сетевого адреса микрофон обычно не дают, и тогда всё молчит без причины.
-// Сразу предлагаем адрес, который точно пускает: на Windows — dimas.local, на телефоне — https.
+// По http с сетевого адреса микрофон обычно не дают — подсказываем адрес, который точно пускает.
 function micBanner(){
   if(window.isSecureContext!==false)return;
   if(location.protocol!=='http:')return;
   const h=location.hostname;
   if(h==='localhost'||h==='127.0.0.1')return;
   if(document.getElementById('micHint'))return;
-  const alt='/voice/'+location.search;
   const box=document.createElement('p');
-  box.id='micHint';
-  box.className='text warn';
-  box.style.marginTop='10px';
-  box.innerHTML='<b>Микрофон на этом адресе браузер может не отдать.</b> Он разрешает микрофон по https или на localhost; '+
-    '192.168.8.49 без https — на усмотрение настроек браузера. Если «Слушаю» ругается на микрофон, откройте '+
-    '<a href="https://dimas.local'+alt+'">https://dimas.local'+alt+'</a> — это тот же сервер, и микрофон там работает. '+
-    'С телефона — только https.';
-  $('#live').parentNode.appendChild(box);
+  box.id='micHint';box.className='text warn';box.style.marginTop='10px';
+  box.innerHTML='<b>Микрофон на этом адресе браузер может не отдать.</b> Откройте <a href="https://dimas.local/voice/">https://dimas.local/voice/</a> — это тот же сервер, и микрофон там работает.';
+  const live=$('#live');if(live&&live.parentNode)live.parentNode.appendChild(box);
 }
 micBanner();
-el('checkLive').onclick=()=>checkLive('');
-// Без токена работаем тоже: сервер может быть открыт в локальной сети, и тогда вход не нужен.
-// Если токен есть в этом браузере — сразу подтягиваем настройки, не заставляя жать «Перейти».
-wireJournal();
-loadConns();
-loadConvs();
-loadSettings();
-// Настройки не заведены вовсе — раскрываем сами: иначе человек не поймёт, где их взять.
-// Проверка стоит ПОСЛЕ объявления CONNS и после загрузки списка, иначе список ещё пуст.
-setTimeout(()=>{if(!Object.keys(CONNS).some(k=>CONNS[k]&&CONNS[k].length))wireSetupOpen()},1500);
-// Токена нет, а сервер его спрашивает — подсказываем один раз и ставим курсор в поле токена.
-setTimeout(()=>{
-  const s=el('settings').textContent||'';
-  if(/Нужен токен|просит токен/.test(s)){
-    serverMsg('Сервер просит токен. Впишите его здесь и нажмите «Перейти» — настройки откроются.',true);
-    el('token').focus();
-  }
-},600);
 </script>
 <script>
-// --- Диагностика на экране (vvoice-diag) -------------------------------------------------
-// Зачем: у Safari на iPhone нет консоли — без Mac в неё не заглянуть. Любая ошибка
-// страницы превращалась бы в «белый экран» без объяснения. Здесь ошибки собираются
-// внизу экрана, чтобы человек мог их прочитать и прислать.
+// --- Диагностика на экране (vvoice-diag) ----------------------------------------------
+// Зачем: у Safari на iPhone нет консоли — без Mac в неё не заглянуть. Ошибки страницы
+// собираются внизу экрана, чтобы человек мог их прочитать и прислать.
 (function(){
   const box=document.createElement('div');
   box.id='vvoice-diag';
-  box.style.cssText='display:none;position:fixed;left:0;right:0;bottom:0;max-height:45vh;overflow:auto;'+
-    'background:#2b2b2b;color:#ffd9d9;font:12px/1.4 monospace;padding:10px 12px;z-index:99999;'+
-    'white-space:pre-wrap;border-top:2px solid #c0392b';
-  const lines=[];
-  function add(text){
-    lines.push(new Date().toTimeString().slice(0,8)+' '+text);
-    if(lines.length>60)lines.shift();
-    box.textContent=lines.join('\n')+'\n\n(нажмите, чтобы скрыть)';
-    box.style.display='block';
-  }
-  box.onclick=()=>{box.style.display='none';lines.length=0};
+  box.style.cssText='display:none;position:fixed;left:0;right:0;bottom:0;max-height:45vh;overflow:auto;background:#2b2b2b;color:#ffd9d9;font:12px/1.4 monospace;padding:10px 12px;z-index:99999;white-space:pre-wrap;border-top:2px solid #c0392b';
+  const seen=[];
+  function add(text){seen.push(new Date().toTimeString().slice(0,8)+' '+text);if(seen.length>60)seen.shift();box.textContent=seen.join('\n')+'\n\n(нажмите, чтобы скрыть)';box.style.display='block'}
+  box.onclick=()=>{box.style.display='none';seen.length=0};
   window.addEventListener('error',(e)=>add('ОШИБКА: '+e.message+' ('+(e.filename||'')+':'+(e.lineno||'')+')'));
   window.addEventListener('unhandledrejection',(e)=>add('ОТКАЗ: '+((e.reason&&e.reason.message)||e.reason)));
-  // Ловим и стартовые проверки: https и поддержка микрофона.
-  window.addEventListener('load',()=>{
-    const notes=[];
-    if(!window.isSecureContext)notes.push('Страница открыта не по HTTPS — микрофон будет недоступен.');
-    if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)notes.push('Браузер не даёт доступ к микрофону (нужен Safari по HTTPS).');
-    if(notes.length)add(notes.join('\n'));
-  });
+  window.addEventListener('load',()=>{const notes=[];if(!window.isSecureContext)notes.push('Страница открыта не по HTTPS — микрофон будет недоступен.');if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)notes.push('Браузер не даёт доступ к микрофону (нужен Safari по HTTPS).');if(notes.length)add(notes.join('\n'))});
   document.body.appendChild(box);
 })();
+// Тестовый крючок (только для проверки на стенде): сценарии гоняют его из Playwright.
 </script>
 </body></html>

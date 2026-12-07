@@ -103,12 +103,18 @@ def push_chunk(
     store: Any = None,
     streams: Any = None,
     rate: int = 0,
+    chunk_id: str = '',
 ) -> tuple[int, dict[str, Any]]:
     """Отправляет кусок в распознавание и возвращает (код, ответ с накопленным текстом)."""
     if not is_session_id(session_id):
         return 400, {"error": "bad_request", "message": "Неверный идентификатор сессии."}
     if not pcm:
         return 400, {"error": "bad_request", "message": "Пустой кусок звука."}
+    # Повтор куска: страница даёт каждому куску свой идентификатор. Тот же идентификатор
+    # второй раз — это тот же звук (сбой связи, повторная отправка), и второй раз его писать
+    # нельзя: иначе разговор удлиняется, а время встречи в ответе «Стоп» становится больше.
+    if chunk_id and _seen_chunk(sessions, session_id, chunk_id):
+        return 200, {"repeated": True, "message": "Этот кусок уже принят."}
     # Замок рекурсивный: живой маршрут держит его на весь кусок (звук на диске + распознавание)
     # и зовёт push_chunk внутри. С обычным Lock второй же acquire вешал бы запрос навсегда —
     # живой кусок отвечал «stream_busy», а после — 30 секундами ожидания.
@@ -117,7 +123,7 @@ def push_chunk(
         state = sessions.state_for(session_id)
         provider = sessions.provider_for(session_id, provider_factory)
         # Без замка сессии живой путь обязан работать так же: звук в файл, потом распознавание.
-        _put_any(store, streams, session_id, pcm, rate)
+        _put_any(store, streams, session_id, pcm, rate, chunk_id)
         return _run_and_answer(provider, state, pcm, gate,
                                _file_for(store, session_id, provider, streams))
     # Куски одного разговора идут по очереди: распознаватель общий, и два потока в нём
@@ -130,7 +136,7 @@ def push_chunk(
         provider = sessions.provider_for(session_id, provider_factory)
         # Кусок звука сначала ложится в файл записи, и только потом его читает распознавание:
         # свой Whisper берёт звук с диска, а не сто миллисекунд из запроса.
-        _put_any(store, streams, session_id, pcm, rate)
+        _put_any(store, streams, session_id, pcm, rate, chunk_id)
         # Своему распознаванию отдаём записанный файл целиком: в нём весь звук разговора
         # по порядку, и Whisper слышит фразы, а не «А» и «На».
         __file_path = _file_for(store, session_id, provider, streams)
@@ -138,7 +144,8 @@ def push_chunk(
     finally:
         lock.release()
 
-def _put_any(store: Any, streams: Any, session_id: str, pcm: bytes, rate: int = 0) -> None:
+def _put_any(store: Any, streams: Any, session_id: str, pcm: bytes, rate: int = 0,
+             chunk_id: str = '') -> None:
     """Кладёт кусок во все накопители, которые умеют дозапись.
 
     Оба, а не первый удачный: запись (store) и поток (streams) читают разные части сервиса,
@@ -148,10 +155,11 @@ def _put_any(store: Any, streams: Any, session_id: str, pcm: bytes, rate: int = 
     """
     for holder in (streams, store):
         if holder is not None and hasattr(holder, 'append'):
-            _put_on_disk(holder, session_id, pcm, rate)
+            _put_on_disk(holder, session_id, pcm, rate, chunk_id)
 
 
-def _put_on_disk(holder: Any, session_id: str, pcm: bytes, rate: int = 0) -> bool:
+def _put_on_disk(holder: Any, session_id: str, pcm: bytes, rate: int = 0,
+                 chunk_id: str = '') -> bool:
     """Кладёт живой кусок в файл записи: поток WAV или собранную запись.
 
     Возвращает True, если звук действительно лёг в файл. Ошибки не мешают тексту: файл
@@ -190,6 +198,33 @@ def _put_on_disk(holder: Any, session_id: str, pcm: bytes, rate: int = 0) -> boo
     except Exception:
         # Кусок уже в файле или пришёл позже: распознавание прочитает запись как есть.
         return False
+
+
+def _seen_chunk(sessions: Any, session_id: str, chunk_id: str) -> bool:
+    """Был ли такой кусок: True — повтор, писать не нужно.
+
+    Помним последние ключи сессии в памяти: разговор идёт часами, а копится только горстка.
+    При перезапуске сервиса память пуста — тогда повтор просто запишется ещё раз, и это
+    честнее, чем потерять настоящий кусок.
+    """
+    limit = 64
+    store = getattr(sessions, '_chunk_ids', None)
+    if store is None:
+        store = {}
+        try:
+            sessions._chunk_ids = store
+        except AttributeError:
+            return False
+    seen = store.get(session_id)
+    if seen is None:
+        seen = []
+        store[session_id] = seen
+    if chunk_id in seen:
+        return True
+    seen.append(chunk_id)
+    if len(seen) > limit:
+        del seen[:-limit]
+    return False
 
 
 def _file_for(store: Any, session_id: str, provider: Any, streams: Any = None) -> Any:
