@@ -217,6 +217,9 @@ document.addEventListener('click',e=>{
 const $=(s)=>document.querySelector(s);
 let media=null,rec=null,framesGot=0,t0=0,tick=null,paused=false,sessionId=null;
 let liveSession=null, liveChain=Promise.resolve(), liveShown='';
+// Куски живого потока копятся здесь до секунды. Буфер — на уровне страницы, а не внутри start():
+// на «Стоп» остаток надо дослать, иначе последние секунды разговора не доходили до сервера.
+let liveBuf=[], liveFrames=0;
 // Адрес берём из поля «Сервер»; пустое поле — тот же адрес, откуда открыта страница.
 const server=()=>{const s=($('#server')||{}).value||'';return (s.trim()||location.origin+location.pathname.replace(/\/+$/,'')).replace(/\/+$/,'')};
 const token=()=>($('#token')||{}).value?$('#token').value.trim():'';
@@ -268,6 +271,10 @@ async function enter(){
 // --- Запись ------------------------------------------------------------------------------
 function fmt(ms){const s=Math.floor(ms/1000);return String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0')}
 function say(t,warn){const el=$('#live');if(!el)return;el.textContent=t;el.className='text'+(warn?' warn':'')}
+// Сообщение о ходе разбора над списком разговоров. Раньше эта функция вызывалась 12 раз и
+// нигде не была объявлена: после «Стоп» разбор падал с «note is not defined», и человек видел
+// отказ вместо выжимки (нашла приёмка релиза).
+function note(t,warn){const el=$('#live');if(!el)return;el.textContent=t;el.className='text'+(warn?' warn':'')}
 // Время считаем по числу звуковых кадров, а не по часам: процессор веб-аудио пересобирает звук
 // блоками по 4096 кадров (256 мс), и при задержке браузер выбрасывает куски. Часы показывали
 // «09:58», а записано было 2:35 — это и есть расхождение, которое человек видит как «записано мало».
@@ -356,11 +363,13 @@ async function writeLocal(recorder,bytes){
     const fh=await opfsFile(recorder.id);
     const f=await fh.getFile();
     const out=await fh.createWritable({keepExistingData:f.size>0});
-    if(f.size===0)await out.write(0,new Uint8Array(wavHeader(0,rate)));
-    if(bytes.length)await out.write(44+off,bytes);
+    // ЗАПИСЬ ТОЛЬКО ОБЪЕКТОМ. Вызов write(позиция, байты) в Chrome пишет не данные, а само
+    // число позиции: файл копии оставался в 7 байт вместо часов звука (нашла приёмка).
+    if(f.size===0)await out.write({type:'write',position:0,data:new Uint8Array(wavHeader(0,rate))});
+    if(bytes.length)await out.write({type:'write',position:44+off,data:bytes});
     // Заголовок правим на каждом мегабайте: файл открывается проигрывателем даже если
     // устройство умерло посреди записи.
-    if(off%1048576+bytes.length<1048576||true)await out.write(0,new Uint8Array(wavHeader(recorder.bytes,rate)));
+    await out.write({type:'write',position:0,data:new Uint8Array(wavHeader(recorder.bytes,rate))});
     await out.close();
     return;
   }
@@ -400,6 +409,9 @@ function localMaker(recorder){
       if(recorder.kind==='opfs')await writeLocal(recorder,b);
       else await appendCopy(recorder,recorder.atMs,b);
     }catch(e){console.warn('vvoice: локальная копия не записана',e)}};
+  // Остаток короче полусекунды уходил в никуда: на «Стоп» копия на устройстве обрывалась
+  // раньше конца разговора. Теперь конец записи сбрасывает всё накопленное (нашла приёмка).
+  recorder.flush=flush;
   return async(frame)=>{
     pending.push(frame);pendingBytes+=frame.length;
     // Сбрасываем на диск раз в полсекунды звука: частота — настоящая (48 кГц), иначе копия
@@ -464,8 +476,12 @@ function queueLive(chunk){
         body:JSON.stringify({pcm_base64:btoa(bin),rate:rateNow(),chunk_id:chunkId})});
       // Ушёл на сервер — значит есть и в карточке записи: если страница вылетит, посторонний
       // «запись целиком на устройстве» не должен снова гнать эти же секунды кнопкой.
+      // Метку «этот звук уже на сервере» ставим ВСЕМ копиям: по ней страница понимает,
+      // сколько досылать после вылета. Для OPFS звук уже записан через saveLocal, поэтому
+      // там только счётчик — иначе те же секунды легли бы в файл второй раз (нашла приёмка).
       if(lockRec&&lockRec.kind!=='opfs'){await appendCopy(lockRec,lockRec.streamBytes,bytes);
         lockRec.streamBytes+=bytes.length}
+      else if(lockRec){lockRec.streamBytes+=bytes.length}
       if(!r.ok)return;
       const d=await r.json();
       const t=d.text||'';
@@ -569,12 +585,14 @@ async function start(){
   // на устройстве, которое «само догадалось» отдать 16 кГц.
   const rate=SERVER_RATE;
   recorder.rate=rate;
+  // Новая запись начинается с чистого буфера: хвост прошлой не должен уйти в неё.
+  liveBuf=[];liveFrames=0;
   const resample=devRate===rate?null:makeResampler(devRate,rate);
   const src=ctx.createMediaStreamSource(media);
   const node=ctx.createScriptProcessor(4096,1,1);
   // Куски для сети — по секунде: сервер обрабатывает кусок синхронно (распознавание в ответе
   // на запрос), и 256 мс кусками сеть нагружалась бы вчетверо, а текст запаздывал бы.
-  let liveBuf=[];
+
   node.onaudioprocess=(e)=>{
     if(paused)return;
     // 4096 кадров = 256 мс на 16 кГц. Каждый кусок звука попадает в файл записи — без порога:
@@ -602,6 +620,8 @@ async function start(){
     // речь пропадала целиком. Тишину отсекает сервер (silent_bytes), а в файл и копию идёт всё.
     liveBuf.push(c);
     let frames=0;liveBuf.forEach(x=>frames+=x.length);
+    // Сколько звука уже накоплено и не отправлено: на «Стоп» остаток уходит, а не теряется.
+    liveFrames=frames;
     if(frames>=rate){
       const merged=new Float32Array(frames);let o=0;
       liveBuf.forEach(x=>{merged.set(x,o);o+=x.length});
@@ -663,7 +683,20 @@ async function stop(){
   // Строка живого текста после остановки не должна стоять «Слушаю…»: запись уже кончилась,
   // а человек читал это как «микрофон работает» (нашла приёмка).
   if(liveShown==='Слушаю…'||!liveShown){liveShown='';$('#live').textContent='';$('#live').className='muted'}
+  // Хвост живого потока: накопленное, но не отправленное (меньше секунды) раньше терялось
+  // целиком — 11 секунд разговора давали 4 в файле (нашла приёмка релиза).
+  try{
+    if(liveBuf.length){
+      let n=0;liveBuf.forEach(x=>n+=x.length);
+      const tail=new Float32Array(n);let o=0;
+      liveBuf.forEach(x=>{tail.set(x,o);o+=x.length});
+      liveBuf=[];liveFrames=0;
+      if(liveSession)queueLive(tail);
+    }
+    await liveChain;
+  }catch(e){}
   // Дописываем то, что ещё в буфере, и только потом закрываем приём и сессию.
+  try{await recorder.flush?.()}catch(e){}
   try{await recorder.saving}catch(e){}
   // Секунды — по настоящей частоте записи: 32000 байт в секунду годится только для 16 кГц.
   const span=await chunkedSpan(recorder.id).catch(()=>(null));

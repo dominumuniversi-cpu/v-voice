@@ -1,0 +1,75 @@
+"""Страница досылает остаток живого потока на «Стоп»: хвост короче секунды не теряется.
+
+Приёмка релиза поймала: 11 секунд разговора давали 4 секунды записи, потому что кусок уходил
+только по достижении секунды, а остаток при нажатии «Стоп» выбрасывался целиком.
+"""
+
+from __future__ import annotations
+
+import re
+import unittest
+from pathlib import Path
+
+_HERE = Path(__file__).resolve()
+PAGE = next((candidate for candidate in (
+    _HERE.parents[2] / "services" / "api" / "web" / "index.html",  # репозиторий
+    _HERE.parents[1].parent / "web" / "index.html",              # контейнер: /app/web/index.html
+) if candidate.exists()), None)
+
+
+class PageTailFlushTest(unittest.TestCase):
+    """Код страницы проверяем по тексту: хвост обязан уходить до закрытия приёма."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        if PAGE is None:
+            raise unittest.SkipTest("страница не найдена рядом с тестом")
+        cls.page = PAGE.read_text(encoding="utf-8")
+
+    def test_stop_flushes_remainder(self) -> None:
+        """В stop() остаток буфера отправляется и ожидается перед закрытием."""
+        stop = self.page[self.page.index("async function stop("):]
+        stop = stop[:stop.index("\nasync function ", 10)]
+        self.assertIn("liveBuf.length", stop, "на «Стоп» нет досылки остатка")
+        self.assertIn("queueLive(tail)", stop, "остаток не отправляется в поток")
+        self.assertIn("await liveChain", stop, "остаток не дожидается перед закрытием")
+
+    def test_buffer_lives_outside_start(self) -> None:
+        """Буфер объявлен на уровне страницы: иначе stop() его не видит."""
+        self.assertRegex(self.page, r"let liveBuf=\[\], liveFrames=0;")
+
+    def test_start_clears_buffer(self) -> None:
+        """Новая запись начинается с чистого буфера."""
+        start = self.page[self.page.index("async function start("):]
+        self.assertIn("liveBuf=[];liveFrames=0;", start[:6000], "буфер не чистится на старте")
+
+    def test_local_copy_flushed_on_stop(self) -> None:
+        """Копия на устройстве дописывается до конца: остаток короче полусекунды."""
+        self.assertIn("recorder.flush=flush;", self.page, "нет способа сбросить остаток копии")
+        stop = self.page[self.page.index("async function stop("):]
+        stop = stop[:stop.index("\nasync function ", 10)]
+        self.assertIn("await recorder.flush?.()", stop, "на «Стоп» остаток копии не сбрасывается")
+
+    def test_streamed_marker_for_every_copy(self) -> None:
+        """Отметка «звук уже на сервере» ставится и копии в OPFS."""
+        self.assertIn("else if(lockRec){lockRec.streamBytes+=bytes.length}", self.page)
+    def test_opfs_write_uses_object_form(self) -> None:
+        """В OPFS пишем только объектом: write(позиция, байты) в Chrome пишет число, а не звук.
+
+        Проверено живьём: write(0, 12 байт) давал файл в 1 байт со значением 48 вместо 12 байт «RIFF».
+        Поэтому копия на устройстве оставалась пустой — 7 байт вместо часов звука (нашла приёмка).
+        """
+        block = self.page[self.page.index("async function writeLocal("):]
+        stop_at = block.find("// IndexedDB без библиотек")
+        block = block[:stop_at] if stop_at > 0 else block[:4000]
+        self.assertNotRegex(block, r"out\.write\(\s*\d", "позиционная запись в OPFS: браузер запишет число")
+        self.assertIn("type:'write',position:44+off", block, "звук не пишется объектом с позицией")
+        self.assertIn("type:'write',position:0", block, "заголовок не пишется объектом")
+
+    def test_note_is_defined(self) -> None:
+        """note() вызывается — значит, обязана быть объявлена."""
+        self.assertTrue(re.search(r"function note\s*\(", self.page), "note() не объявлена")
+
+
+if __name__ == "__main__":
+    unittest.main()
