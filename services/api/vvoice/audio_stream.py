@@ -582,6 +582,12 @@ class AudioStreams:
         """
         import json
         try:
+            # Метка нужна только при смене частоты: тогда файл начинается заново, и без неё
+            # после перезапуска сервиса куски телефона встали бы не на своё место. В обычном
+            # живом потоке писать её незачем — получалась противоречивая запись «parts: 0,
+            # next_off: 329908», которую заметила приёмка.
+            if not state.kept_prev and not state.parts_made:
+                return
             payload = {"kept": bool(state.kept_prev), "base": int(state.base), "opened": bool(state.opened),
                        "rate": int(state.part_rate or state.rate or 0),
                        "parts": int(state.parts_made),
