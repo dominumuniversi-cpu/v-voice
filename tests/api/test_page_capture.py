@@ -254,6 +254,34 @@ def test_wake_lock_while_recording() -> None:
             _fail('нет удержания экрана на время записи: ' + needle)
 
 
+def test_stop_releases_recording_at_once() -> None:
+    """«Стоп» снимает запись сразу, а не после досылки.
+
+    Приёмка 8 декабря: запись не останавливалась, кнопка «Стоп» не срабатывала. Причина —
+    «Стоп» ждал досылку до конца, восстановление микрофона за это время поднимало НОВЫЙ
+    захват, а rec к тому моменту уже сняли: запись оживала сама, и кнопки не отпускали.
+    """
+    page = _page()
+    stop = page[page.index('async function stop()'):]
+    stop = stop[:stop.index('\nasync function ')] if '\nasync function ' in stop[10:] else stop
+    head = stop[:stop.index('#live')]
+    for needle in ('stopping=true;recGen++;', 'rec=null;', "setDot('');",
+                   "$('#stop').disabled=true;"):
+        if needle not in head:
+            _fail('«Стоп» не снимает запись сразу: ' + needle)
+    if 'stopping=false;' not in stop[-500:]:
+        _fail('после досылки кнопки не возвращаются — записать заново нечем')
+
+
+def test_restore_respects_stop() -> None:
+    """Восстановление микрофона не оживает после «Стоп»: новый захват выбрасывается."""
+    page = _page()
+    if 'if(!rec||paused||stopping||micRetries>=3)return false;' not in page:
+        _fail('восстановление запускается во время остановки')
+    if 'if(gen!==recGen||!rec){' not in page:
+        _fail('захват, созданный после «Стоп», не выбрасывается — запись оживёт')
+
+
 def test_scripts_parse() -> None:
     """Встроенные скрипты страницы — валидный JavaScript по правилам движка."""
     page = _page()

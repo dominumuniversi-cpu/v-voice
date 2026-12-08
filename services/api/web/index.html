@@ -228,6 +228,11 @@ let sentSamples=0;
 // Восстановление захвата микрофона: сколько раз подряд пробовали, был ли сигнал «замолчал».
 // Хранится на странице, а не в start(): восстановление продолжает ТУ ЖЕ запись и сессию.
 let micRetries=0, micMuteSeen=false, wakeLock=null;
+// Номер записи. «Стоп» — операция медленная: ждёт досылку, досылает копию, закрывает приём.
+// Пока она идёт, звук и восстановление микрофона должны замолчать СРАЗУ, а не когда дойдёт
+// очередь: иначе восстановление успевало создать новый захват уже после снятия rec, и запись
+// оживала сама — «Стоп» не останавливал, а микрофон продолжал сниматься.
+let recGen=0, stopping=false;
 // Адрес берём из поля «Сервер»; пустое поле — тот же адрес, откуда открыта страница.
 const server=()=>{const s=($('#server')||{}).value||'';return (s.trim()||location.origin+location.pathname.replace(/\/+$/,'')).replace(/\/+$/,'')};
 const token=()=>($('#token')||{}).value?$('#token').value.trim():'';
@@ -631,12 +636,19 @@ async function start(){
   // его устаревшим именно из-за тихих остановок в фоне; это и было «браузер перестал отдавать
   // микрофон».
   const resample=devRate===rate?null:makeResampler(devRate,rate);
-  const node=await attachCapture(ctx,src,(raw)=>onAudioBlock(raw,resample,rate),rate);
+  // Звук этого захвата глушим на время «Стоп»: досылка может идти минутами, и снятый захват
+  // успевал ожить, если восстановление держало микрофон. После первой остановки звук этого
+  // захвата больше не нужен вовсе.
+  let afterStop=false;
+  const node=await attachCapture(ctx,src,(raw)=>{if(afterStop||stopping)return;onAudioBlock(raw,resample,rate)},rate);
+  rec.afterStop=()=>{afterStop=true};
   const firstTrack=media.getAudioTracks&&media.getAudioTracks()[0]?media.getAudioTracks()[0]:media.getTracks()[0];
   watchTrack(firstTrack);
   // С этого места ведём шкалу записи заново: каждый кусок уходит с offset и сервер кладёт
   // его по месту в этой записи, а не «в конец того, что дошло».
   sentSamples=0;
+  // Новая запись: «Стоп» снова разрешён, и его состояние не осталось с прошлой.
+  stopping=false;
   setDot('live');$('#start').disabled=true;$('#pause').disabled=false;$('#stop').disabled=false;
   // Живой режим: сначала спрашиваем сервер, примет ли он звук, и только потом открываем сессию.
   // Порядок важен: 5 декабря поток открылся, звук пошёл, а сервер его не принимал — человек
@@ -743,7 +755,8 @@ async function attachCapture(ctx,src,onBlock,rate){
 // Кусок звука: общий для первого захвата и для восстановленного. Тело одно, чтобы правка
 // обработки (частота, копия, поток) не разъезжалась в двух местах.
 function onAudioBlock(raw, resample, rate){
-  if(paused)return;
+  // afterStop — звук из захвата, который уже сняли: «Стоп» нажат, запись закрывается.
+  if(paused||stopping||afterStop)return;
   let c=new Float32Array(raw);
   if(resample){
     // Блок может не дать целого отсчёта — тогда ждём следующий: остаток переносится,
@@ -780,7 +793,8 @@ function onAudioBlock(raw, resample, rate){
 // Микрофон снова пошёл: новый поток, новый контекст, та же запись и та же сессия.
 // Возвращает true, если звук вернулся.
 async function restoreCapture(){
-  if(!rec||paused||micRetries>=3)return false;
+  if(!rec||paused||stopping||micRetries>=3)return false;
+  const gen=recGen;
   micRetries++;
   say('Микрофон замолчал — переключаю его заново и продолжаю эту же запись ('+micRetries+' из 3).',true);
   try{if(rec.node)rec.node.disconnect();if(rec.src)rec.src.disconnect()}catch(e){}
@@ -799,12 +813,26 @@ async function restoreCapture(){
   const devRate=ctx.sampleRate||16000, rate=SERVER_RATE;
   const resample=devRate===rate?null:makeResampler(devRate,rate);
   const src=ctx.createMediaStreamSource(media);
+  // Пока просили микрофон, человек мог нажать «Стоп»: новый захват тогда не нужен, только
+  // чистка — иначе запись оживала сама и «Стоп» переставал работать.
   const node=await attachCapture(ctx,src,(raw)=>onAudioBlock(raw,resample,rate),rate);
+  if(gen!==recGen||!rec){
+    try{node.disconnect()}catch(e){}
+    try{src.disconnect()}catch(e){}
+    try{media&&media.getTracks().forEach(t=>t.stop())}catch(e){}
+    try{await ctx.close()}catch(e){}
+    return false;
+  }
   rec={ctx,node,src,recorder:rec.recorder,rate};
   rec.recorder.rate=rate;
+  // Дорожку нового потока тоже слушаем: после восстановления «замолчал» приходит от новой.
+  watchTrack(media&&media.getAudioTracks()[0]);
   // Сторожу нужны новые часы «с этого момента»: время до восстановления уже посчитано по
-  // кадрам, а не по времени страницы — иначе тревога не погаснет никогда.
-  liveT0=Date.now()-recordedMs();livePausedMs=0;pausedAt=0;
+  // кадрам, а не по времени страницы — иначе тревога не погаснет никогда. Верхняя граница —
+  // по часам записи: если окно подняли после паузы в звуке, сторож не должен засчитать эту
+  // паузу за разговор — иначе часы показали бы больше, чем записано в файл.
+  const startedAt=Date.now()-recordedMs();
+  liveT0=liveT0?Math.max(liveT0,startedAt):startedAt;livePausedMs=0;pausedAt=0;
   micRetries=0;micMuteSeen=false;wdWarned=false;
   say('Слушаю. Запись продолжается.');
   return true;
@@ -813,13 +841,13 @@ async function restoreCapture(){
 // сторожа. Телефон рвёт дорожку при переключении звуковой карты (наушники, авто).
 function watchTrack(track){
   if(!track)return;
-  track.onmute=()=>{micMuteSeen=true;setTimeout(()=>{if(micMuteSeen&&!paused&&rec)restoreCapture()},1200)};
+  track.onmute=()=>{if(!rec||stopping)return;micMuteSeen=true;setTimeout(()=>{if(micMuteSeen&&!paused&&!stopping&&rec)restoreCapture()},1200)};
   track.onunmute=()=>{micMuteSeen=false};
-  track.onended=()=>{if(!paused&&rec)restoreCapture()};
+  track.onended=()=>{if(!paused&&!stopping&&rec)restoreCapture()};
 }
 // Сторож больше не уговаривает «нажмите Стоп», а сам поднимает микрофон.
 function watchdogHeal(){
-  if(!rec||paused||wdWarned)return;
+  if(!rec||paused||stopping||wdWarned)return;
   restoreCapture().then(ok=>{
     if(!ok)say('Микрофон не вернулся. Остановите запись — копия на устройстве цела.',true);
   });
@@ -833,11 +861,26 @@ function togglePause(){
   say(paused?'Пауза: сейчас ничего не записывается. Копия на устройстве цела.':'Слушаю.');
 }
 async function stop(){
-  if(!rec)return;
+  if(!rec||stopping)return;
+  // «Стоп» снимает запись СРАЗУ: свет, часы, микрофон и захват гасим здесь, а досылка и закрытие
+  // приёма идут дальше своим ходом. Раньше кнопка оставалась полу-нажатой до конца досылки,
+  // а восстановление микрофона успевало поднять новый захват — запись оживала, и «Стоп» не работал.
+  stopping=true;recGen++;
   window.onbeforeunload=null;
-  clearInterval(tick);if(rec){rec.node.disconnect();rec.src.disconnect();rec.ctx.close()}
-  if(media)media.getTracks().forEach(t=>t.stop());media=null;
-  const recorder=rec.recorder;rec=null;
+  clearInterval(tick);
+  const recorder=rec.recorder;
+  try{if(rec.afterStop)rec.afterStop()}catch(e){}
+  try{if(rec.node)rec.node.disconnect()}catch(e){}
+  try{if(rec.src)rec.src.disconnect()}catch(e){}
+  try{const c=rec.ctx;if(c&&c.close)c.close().catch(()=>{})}catch(e){}
+  try{if(media)media.getTracks().forEach(t=>t.stop())}catch(e){}
+  media=null;
+  rec=null;
+  // Кнопки отзываются сразу: человек, нажавший «Стоп», не должен сомневаться, услышали ли его.
+  setDot('');$('#start').disabled=true;$('#pause').disabled=true;$('#stop').disabled=true;
+  $('#timer').textContent='00:00';
+  stopWatchdog();awakeDrop();
+  say('Останавливаю запись…');
   // Строка живого текста после остановки не должна стоять «Слушаю…»: запись уже кончилась,
   // а человек читал это как «микрофон работает» (нашла приёмка).
   if(liveShown==='Слушаю…'||!liveShown){liveShown='';$('#live').textContent='';$('#live').className='muted'}
@@ -922,6 +965,10 @@ async function stop(){
   }
   await saveMeta(meta);
   loadRecordings();
+  // Досылка кончилась — возвращаем кнопки. Без этого «На сервер» и «Слушаю» оставались
+  // запрещёнными навсегда после одной неудачной досылки, и записать заново было нечем.
+  stopping=false;
+  $('#start').disabled=false;$('#pause').disabled=true;$('#stop').disabled=true;
 }
 async function saveMeta(meta){
   const list=await recMeta();
