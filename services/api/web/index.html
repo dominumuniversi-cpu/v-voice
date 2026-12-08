@@ -482,6 +482,14 @@ let liveSeq=0;
 // и вкладка вставала колом (случай 71 минуты). Лишнее отбрасываем, но не молча: ниже скажем.
 const LIVE_QUEUE_BYTES=16000*2*20;
 let liveQueueBytes=0, liveDropped=0;
+// Ожидание с пределом: шаг остановки, зависший навсегда (умерший fetch, вечный повтор),
+// не должен молча держать «Останавливаю…» минуты. Время вышло — говорим и идём дальше.
+function withTimeout(promise,ms,label){
+  return new Promise((resolve,reject)=>{
+    const t=setTimeout(()=>reject(new Error(label+' дольше '+Math.round(ms/1000)+' с')),ms);
+    Promise.resolve(promise).then(v=>{clearTimeout(t);resolve(v)},e=>{clearTimeout(t);reject(e)});
+  });
+}
 function queueLive(chunk, offset){
   // Имя куска: сервер по нему узнаёт повторную отправку и не пишет звук второй раз.
   const chunkId=String(liveSession||'')+'-'+(++liveSeq);
@@ -910,13 +918,15 @@ async function stop(){
       liveBuf=[];liveFrames=0;
       if(liveSession)queueLive(tail);
     }
-    await liveChain;
-  }catch(e){}
+    say('Досылаю хвост потока на сервер…');
+    await withTimeout(liveChain,20000,'хвост потока не ушёл:');
+  }catch(e){say('Хвост потока не дождался отправки ('+e.message+'). Копия на устройстве цела — дошлю после.',true)}
   // Дописываем то, что ещё в буфере, и только потом закрываем приём и сессию.
-  try{await recorder.flush?.()}catch(e){}
-  try{await recorder.saving}catch(e){}
+  say('Сохраняю копию на устройстве…');
+  try{await withTimeout(recorder.flush?.()||Promise.resolve(),20000,'копия не сохранилась:')}catch(e){say('Копия сохраняется дольше 20 с ('+e.message+'). Продолжаю закрытие.',true)}
+  try{await withTimeout(recorder.saving||Promise.resolve(),20000,'копия не сохранилась:')}catch(e){say('Копия сохраняется дольше 20 с. Продолжаю закрытие.',true)}
   // Секунды — по настоящей частоте записи: 32000 байт в секунду годится только для 16 кГц.
-  const span=await chunkedSpan(recorder.id).catch(()=>(null));
+  const span=await withTimeout(chunkedSpan(recorder.id).catch(()=>(null)),10000,'карточка копии').catch(()=>(null));
   const seconds=Math.round(recorder.bytes/(2*(recorder.rate||16000)));
   // До какой минуты копия дошла на самом деле: после дыры звука «записано 13 с» не значит,
   // что запись дошла до 13-й минуты, — и об этом надо сказать словами, а не цифрой.
@@ -929,9 +939,12 @@ async function stop(){
   framesGot=0;stopWatchdog();awakeDrop();micRetries=0;micMuteSeen=false;sentSamples=0;
   let uploaded=false;
   if(closing){
-    await chain.catch(()=>{});
+    await withTimeout(chain.catch(()=>{}),20000,'поток не закрылся:').catch(()=>say('Поток не дождался последней отправки — досылаю с устройства.',true));
+    say('Закрываю приём на сервере…');
     try{
-      const r=await fetch(server()+'/api/v1/sessions/'+closing+'/audio/finish',{method:'POST',headers:headers(),body:'{}'});
+      // Предел на закрытие: зависший fetch держал «Останавливаю…» вечно, и человек не знал,
+      // сохранилось ли. Не закрылось за 30 с — считаем поток оборванным и досылаем с устройства.
+      const r=await withTimeout(fetch(server()+'/api/v1/sessions/'+closing+'/audio/finish',{method:'POST',headers:headers(),body:'{}'}),30000,'сервер не ответил на закрытие');
       const d=await r.json().catch(()=>({}));
       // Пустой приём — не «закрыт» и не повод звать досылку: звука в нём не было, и сервер
       // откажет «запись уже разобрана». Такая запись живёт только на устройстве, и это честно.

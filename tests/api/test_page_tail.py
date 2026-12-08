@@ -32,7 +32,8 @@ class PageTailFlushTest(unittest.TestCase):
         stop = stop[:stop.index("\nasync function ", 10)]
         self.assertIn("liveBuf.length", stop, "на «Стоп» нет досылки остатка")
         self.assertIn("queueLive(tail)", stop, "остаток не отправляется в поток")
-        self.assertIn("await liveChain", stop, "остаток не дожидается перед закрытием")
+        # Хвост дожидается с пределом времени: зависшая отправка держала «Останавливаю…» вечно.
+        self.assertIn("withTimeout(liveChain", stop, "остаток не дожидается перед закрытием")
 
     def test_buffer_lives_outside_start(self) -> None:
         """Буфер объявлен на уровне страницы: иначе stop() его не видит."""
@@ -48,7 +49,8 @@ class PageTailFlushTest(unittest.TestCase):
         self.assertIn("recorder.flush=flush;", self.page, "нет способа сбросить остаток копии")
         stop = self.page[self.page.index("async function stop("):]
         stop = stop[:stop.index("\nasync function ", 10)]
-        self.assertIn("await recorder.flush?.()", stop, "на «Стоп» остаток копии не сбрасывается")
+        # Сброс остатка копии — с пределом времени: зависший flush не должен держать «Стоп» молча.
+        self.assertIn("withTimeout(recorder.flush?.()", stop, "на «Стоп» остаток копии не сбрасывается")
 
     def test_streamed_marker_for_every_copy(self) -> None:
         """Отметка «звук уже на сервере» ставится и копии в OPFS."""
