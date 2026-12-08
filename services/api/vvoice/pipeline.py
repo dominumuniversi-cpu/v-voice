@@ -122,9 +122,18 @@ def run_session(
     # Если провайдер пришёл без расшифровки — просим её здесь, и это единственный поход.
     state = SessionState()
     final_segments: list[Segment] = list(getattr(provider, "segments", None) or [])
-    if not final_segments:
+    if not final_segments and audio_path:
+        # Длинная запись не уходит в облако одним файлом: у провайдеров предел 24 МБ, а час
+        # разговора — 115 МБ. Запись 35 минут так и оставалась без расшифровки. Режем на куски
+        # и склеиваем времена; короткую (почти все записи) отдаём как есть — одним запросом.
+        from .providers.wav_slices import transcribe_in_parts
         try:
-            final_segments = list(provider.transcribe_file(audio_path or "segment.wav"))
+            final_segments = list(transcribe_in_parts(provider, audio_path))
+        except Exception as exc:  # провайдер речи упал: у нас нет ни одной реплики
+            raise AsrFailure(str(exc)) from exc
+    elif not final_segments:
+        try:
+            final_segments = list(provider.transcribe_file("segment.wav"))
         except Exception as exc:  # провайдер речи упал: у нас нет ни одной реплики
             raise AsrFailure(str(exc)) from exc
     transcript: Transcript = assemble(final_segments)

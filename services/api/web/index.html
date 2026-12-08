@@ -1296,7 +1296,10 @@ function convsMsg(t,warn){const m=el('convsMsg');if(!m)return;m.textContent=t||'
 function needToken(text){return text}
 async function loadConvs(){
   const box=el('convs');if(!box)return;
-  box.innerHTML='<div class="muted">Загружаю журнал…</div>';
+  // Строку «Загружаю журнал…» убрали: она оставалась на месте до конца досылки, и человек,
+  // закрывший разговор кнопкой «Стоп», видел её вместо своей записи — и шёл перезагружать
+  // страницу, чтобы запись «появилась».
+  if(!CONVS.length)box.innerHTML='<div class="muted">Загружаю журнал…</div>';
   try{
     const r=await fetch(server()+'/api/v1/conversations',{headers:headers()});
     const d=await r.json();
@@ -1526,14 +1529,24 @@ async function analyze(){
   if(!sessionId)return;
   $('#analyze').disabled=true;say('Разбираю разговор…');
   try{
+    // Разбор длинной записи идёт минутами: браузер ждёт ответа сам, а не рвёт соединение на 30 с.
     const r=await fetch(server()+'/api/v1/sessions/'+sessionId+'/analyze',{method:'POST',headers:headers(),body:'{}'});
     const d=await r.json();
-    if(!r.ok){say('Разбор не удался: '+(d.message||d.error||r.status),true);$('#analyze').disabled=false;return}
+    if(!r.ok){
+      // Ошибку разбора говорим в карточке записи, а не только строкой статуса: именно её
+      // человек и не видел после «Стоп» — статус перекрывал следующий же шаг досылки.
+      const why='Разбор не удался: '+(d.message||d.error||('код '+r.status));
+      say(why,true);$('#analyze').disabled=false;
+      try{if(!CONVS.length)await loadConvs()}catch(e){}
+      return}
     // После разбора открываем ЭТУ запись в карточке — сразу под кнопками записи: звук и текст
     // на месте, и не нужно искать её в списке ниже.
     say('Готово. Запись и разбор открыты ниже.');
-    await loadConvs();
-    openConv(sessionId);
+    // Список перерисовываем, даже если пришёл пустой: он всё равно обновится при следующем
+    // открытии, а пустой журнал лучше, чем вечная «Загружаю журнал…».
+    try{await loadConvs()}catch(e){}
+    try{openConv(sessionId)}catch(e){}
+    $('#analyze').disabled=false;
   }catch(e){say('Связь с сервером прервалась при разборе: '+e.message,true);$('#analyze').disabled=false}
 }
 function render(d){

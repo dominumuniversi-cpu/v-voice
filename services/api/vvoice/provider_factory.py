@@ -59,6 +59,7 @@ def make_asr_factory(settings: Settings) -> Callable[[str], Any] | None:
 
         def _make_cloud(path: str) -> Any:
             from .providers import cloud_asr
+            from .providers.wav_slices import transcribe_in_parts
 
             if provider == 'deepgram':
                 client = cloud_asr.DeepgramAsr(api_key=key, base_url=base or 'https://api.deepgram.com/v1',
@@ -71,7 +72,10 @@ def make_asr_factory(settings: Settings) -> Callable[[str], Any] | None:
                                                     model=model or 'whisper-1')
             else:
                 client = cloud_asr.GladiaAsr(api_key=key, base_url=base or 'https://api.gladia.io/v2')
-            client.transcribe_file(path)
+            # Длинная запись не уходит одним файлом: предел провайдера — 24 МБ, а час разговора —
+            # 115 МБ. Запись 35 минут оставалась без расшифровки именно здесь: файл читался
+            # целиком ещё до конвейера. Куски — та же дорога и та же цена.
+            client.segments = transcribe_in_parts(client, path)
             return client
 
         return _make_cloud
@@ -84,12 +88,14 @@ def make_asr_factory(settings: Settings) -> Callable[[str], Any] | None:
 
         def _make_talker(path: str) -> Any:
             from .providers import yandex_sber
+            from .providers.wav_slices import transcribe_in_parts
 
             if provider == 'yandex':
                 client = yandex_sber.YandexAsr(api_key=key, base_url=base or '')
             else:
                 client = yandex_sber.SberAsr(api_key=key)
-            client.transcribe_file(path)
+            # То же правило, что у облака: длинный разговор идёт кусками.
+            client.segments = transcribe_in_parts(client, path)
             return client
 
         return _make_talker
@@ -104,8 +110,12 @@ def make_asr_factory(settings: Settings) -> Callable[[str], Any] | None:
         cache: dict[str, Any] = {}
 
         def _make_whisper(path: str) -> Any:
+            from .providers.wav_slices import transcribe_in_parts
+
             client = WhisperAsr(base_url=base)
-            client.transcribe_file(path)
+            # Своё распознавание тоже получает длинный разговор кусками: у него нет предела
+            # файла, но гигабайт в одном base64 памяти не хватит.
+            client.segments = transcribe_in_parts(client, path)
             cache[path] = client
             return client
 

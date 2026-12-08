@@ -348,6 +348,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header('Content-Type', (headers or {}).get('Content-Type', default_type))
         self.send_header('Content-Length', str(len(raw)))
+        # Ответ с известной длиной и без сжатия: браузер тогда знает размер и может уходить по
+        # записи стрелками. Без Content-Length сервер закрывал соединение после звука, и плеер
+        # считал запись потоком без длины — перемотка 35 минут вперёд не работала.
+        self.send_header('Accept-Ranges', 'none')
         for name, value in (headers or {}).items():
             if name.lower() == 'content-type':
                 continue  # уже отправлен выше с правильным значением
