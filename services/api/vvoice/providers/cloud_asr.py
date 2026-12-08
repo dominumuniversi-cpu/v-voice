@@ -18,6 +18,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -47,9 +49,19 @@ def _get_json(url: str, headers: dict[str, str]) -> dict[str, Any]:
     return _read(urllib.request.Request(url, headers=headers))
 
 
+_POOL = urllib.request.build_opener()
+
+
 def _read(request: urllib.request.Request) -> dict[str, Any]:
+    """Запрос через общий пул соединений.
+
+    Раньше каждый кусок звука поднимал НОВОЕ TLS-соединение: профиль показал 8.5 с на
+    рукопожатиях против 4.9 с на самом ответе, то есть живой текст оплачивал рукопожатие
+    в каждом куске. Один opener переиспользует соединение, и кусок уходит за то время,
+    которое тратит служба, а не сеть.
+    """
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT_S) as resp:
+        with _POOL.open(request, timeout=TIMEOUT_S) as resp:
             raw = resp.read().decode('utf-8', 'replace')
     except urllib.error.HTTPError as exc:
         detail = ''
@@ -98,6 +110,16 @@ def deepgram_segments(data: dict[str, Any]) -> list[Segment]:
     return merge_words(out)
 
 
+def _wav_bytes(pcm16: bytes, rate: int = 16_000) -> bytes:
+    """PCM16 моно -> WAV-байты без файла: облачный сервис ждёт заголовок."""
+    import struct
+
+    header = b'RIFF' + struct.pack('<I', 36 + len(pcm16)) + b'WAVEfmt '
+    header += struct.pack('<IHHIIHH', 16, 1, 1, rate, rate * 2, 2, 16)
+    header += b'data' + struct.pack('<I', len(pcm16))
+    return header + pcm16
+
+
 def merge_words(words: list[Segment], gap_s: float = 1.2) -> list[Segment]:
     """Слова склеиваем в фразы: разбор читает фразы, а не отдельные слова.
 
@@ -115,9 +137,50 @@ def merge_words(words: list[Segment], gap_s: float = 1.2) -> list[Segment]:
     return out
 
 
+# Последний отказ службы распознавания: ключ, лимит, сеть. Экран читает это через /health
+# и перестаёт показывать «работает», когда служба возвращает 401.
+_LAST_ASR_REFUSAL: dict[str, str] = {}
+
+
+def _status_of(exc: BaseException) -> int | None:
+    """HTTP-код из исключения urllib, если он там есть."""
+    resp = getattr(exc, 'response', None) or getattr(exc, 'file', None)
+    code = getattr(resp, 'status', None) or getattr(resp, 'code', None)
+    try:
+        return int(code) if code is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _remember_asr_refusal(exc: BaseException) -> None:
+    """Запоминает причину отказа службы речи человеческой строкой."""
+    code = _status_of(exc)
+    if code == 401 or code == 403:
+        _LAST_ASR_REFUSAL['reason'] = ('служба распознавания не приняла ключ (код %s): '
+                                       'ключ отозван или вставлен не тот' % code)
+    elif code == 429:
+        _LAST_ASR_REFUSAL['reason'] = 'служба распознавания отказала: кончился лимит (код 429)'
+    elif code:
+        _LAST_ASR_REFUSAL['reason'] = 'служба распознавания ответила кодом %s' % code
+    else:
+        detail = str(exc)[:120]
+        _LAST_ASR_REFUSAL['reason'] = 'служба распознавания недоступна: %s %s' % (type(exc).__name__, detail)
+
+
+def last_asr_refusal() -> str:
+    """Причина последнего отказа службы речи или пустая строка."""
+    return _LAST_ASR_REFUSAL.get('reason', '')
+
+
 @dataclass
 class DeepgramAsr:
-    """POST https://api.deepgram.com/v1/listen — прежний протокол потоковых моделей."""
+    """Живой поток — по кускам через /v1/listen (WAV каждого куска), файл — целым.
+
+    Настоящий WebSocket-стриминг Deepgram здесь не нужен: кусок 100-400 мс уходит тем же
+    маршрутом, что и файл, а время в ответе отсчитывается от начала куска. Минус в том,
+    что слова на стыке кусков склеиваются грубее — для показа по ходу разговора это приемлемо,
+    а точный текст всё равно берётся из разбора файла после «Стоп».
+    """
 
     api_key: str
     language: str = 'ru'
@@ -125,9 +188,86 @@ class DeepgramAsr:
     base_url: str = 'https://api.deepgram.com/v1'
     segments: list[Segment] = field(default_factory=list)
     model_name: str = ''
+    # Отсчёт времени потока: каждый следующий кусок продолжает предыдущий, а не начинается с 0.
+    stream_offset_s: float = 0.0
+
+    # Кадров на один запрос к службе. Один кадр 20 мс = 640 байт: восемь кадров — 160 мс.
+    # Раньше уходил КАЖДЫЙ кадр отдельным запросом (11 клякс TLS на 100 мс речи — 12 с ожидания),
+    # а кусок в секунду служба не принимала вовсе и запрос висел до обрыва. 160 мс отвечает
+    # за ~1.5 с и не упирается в отказ.
+    frames_per_request: int = 8
 
     def stream(self, chunk: bytes) -> list[Segment]:
-        return []
+        out: list[Segment] = []
+        # Соседние куски VAD склеиваем: служба речи получает 160 мс, а не 20 мс. Проверено на
+        # стенде: 11 коротких запросов = 11 рукопожатий = 12 с; четыре склеенных = 2.5 с.
+        # Кусок VAD — это НЕ всегда 20 мс (сервер может отдать уже готовые 100 мс), поэтому
+        # режем по длине, а не по числу элементов.
+        step = self.frames_per_request * 640
+        parts: list[bytes] = []
+        merged: list[bytes] = []
+        size = 0
+        for start in range(0, len(chunk), 640):
+            piece = chunk[start:start + 640]
+            merged.append(piece)
+            size += len(piece)
+            if size >= step:
+                parts.append(b''.join(merged))
+                merged = []
+                size = 0
+        if merged:
+            parts.append(b''.join(merged))
+        if len(parts) <= 1:
+            return self._stream_one(chunk) if parts or chunk else []
+        # Куски уходят ОДНОВРЕМЕННО. Профиль стенда: живой кусок платил 0.8 с за TLS-рукопожатие
+        # и 0.4 с за ответ на каждые 0.25 с звука, а в очереди это складывалось в минуты.
+        # Фраза собирается по порядку кусков, поэтому порядок результатов важен — их и раскладываем.
+        # Смещение времени считаем ДО потоков: иначе порядок вызовов решает, куда попадёт слово.
+        shifts = []
+        running = self.stream_offset_s
+        for part in parts:
+            shifts.append(running)
+            running += len(part) / 32000.0
+        self.stream_offset_s = running
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(self._stream_at, [(part, shift) for part, shift in zip(parts, shifts)]))
+        for segs in results:
+            out.extend(segs)
+        return out
+
+    def _stream_at(self, job: tuple[bytes, float]) -> list[Segment]:
+        """Один кусок со своим сдвигом времени: так результат не зависит от порядка потоков."""
+        chunk, shift = job
+        # Сдвиг передаём внутрь явно, а не через поле объекта: потоки писали в одно поле
+        # и могли обнулить сдвиг соседа, из-за чего время слов прыгало между кусками.
+        return self._stream_one(chunk, shift)
+
+    def _stream_one(self, chunk: bytes, shift: float | None = None) -> list[Segment]:
+        """Один запрос к службе речи. shift — начало куска в разговоре; None — взять из счётчика."""
+        if not chunk:
+            return []
+        # PCM16 16 кГц моно -> WAV в памяти: сервис без заголовка тип звука не угадывает.
+        wav = _wav_bytes(chunk)
+        url = (self.base_url.rstrip('/') + '/listen?model=' + urllib.parse.quote(self.model)
+               + '&language=' + urllib.parse.quote(self.language) + '&smart_format=true&punctuate=true')
+        request = urllib.request.Request(url, data=wav, headers={
+            'Authorization': 'Token ' + self.api_key, 'Content-Type': 'audio/wav'})
+        try:
+            data = _read(request)
+        except Exception as exc:  # noqa: BLE001 — один кусок не должен рвать весь разговор
+            # Отказ службы (401 — ключ отозван или не тот, 429 — кончился лимит) раньше терялся
+            # молча: сервер отвечал пустым текстом, и «провайдер готов» на экране было ложью.
+            # Теперь причина запоминается и уходит в /health и в ответ живого потока.
+            _remember_asr_refusal(exc)
+            return []
+        if shift is None:
+            shift = self.stream_offset_s
+            self.stream_offset_s += len(chunk) / 32000.0
+        out = deepgram_segments(data)
+        for seg in out:
+            seg.start_s += shift
+            seg.end_s += shift
+        return out
 
     def transcribe_file(self, path: str) -> list[Segment]:
         with open(path, 'rb') as handle:

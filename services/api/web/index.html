@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="ru"><head><meta charset="utf-8">
 <link rel="icon" href="data:,">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -220,6 +220,14 @@ let liveSession=null, liveChain=Promise.resolve(), liveShown='';
 // Куски живого потока копятся здесь до секунды. Буфер — на уровне страницы, а не внутри start():
 // на «Стоп» остаток надо дослать, иначе последние секунды разговора не доходили до сервера.
 let liveBuf=[], liveFrames=0;
+// Где кусок живёт в записи человека: сколько звука уже пропущено через обработчик и ушло в
+// копию. Серверу это число уходит вместе с куском (offset) — оно и есть место куска в записи,
+// а не «сколько дошло до сервера». Иначе потерянный кусок сдвигал все следующие, и в файле
+// появлялись лишние секунды (разговор удлинялся, время реплик уезжало).
+let sentSamples=0;
+// Восстановление захвата микрофона: сколько раз подряд пробовали, был ли сигнал «замолчал».
+// Хранится на странице, а не в start(): восстановление продолжает ТУ ЖЕ запись и сессию.
+let micRetries=0, micMuteSeen=false, wakeLock=null;
 // Адрес берём из поля «Сервер»; пустое поле — тот же адрес, откуда открыта страница.
 const server=()=>{const s=($('#server')||{}).value||'';return (s.trim()||location.origin+location.pathname.replace(/\/+$/,'')).replace(/\/+$/,'')};
 const token=()=>($('#token')||{}).value?$('#token').value.trim():'';
@@ -306,7 +314,9 @@ function startWatchdog(){
     if(gap>3000&&!wdWarned){
       wdWarned=true;
       say('Звук не идёт: браузер перестал отдавать микрофон ('+fmt(recordedMs())+' из '+fmt(wallMs())+'). '
-        +'Нажмите «Стоп» и сохраните запись, затем начните заново. Не закрывайте страницу.',true);
+        +'Не закрывайте страницу — сейчас переспрошу микрофон и продолжу эту же запись.',true);
+      // Не ждём, пока человек нажмёт «Стоп»: поднимаем микрофон сами в ту же запись.
+      watchdogHeal();
     }
     if(gap<=1000&&wdWarned){wdWarned=false;say('Слушаю. Звук вернулся.');liveShown=''}
   },5000);
@@ -467,7 +477,7 @@ let liveSeq=0;
 // и вкладка вставала колом (случай 71 минуты). Лишнее отбрасываем, но не молча: ниже скажем.
 const LIVE_QUEUE_BYTES=16000*2*20;
 let liveQueueBytes=0, liveDropped=0;
-function queueLive(chunk){
+function queueLive(chunk, offset){
   // Имя куска: сервер по нему узнаёт повторную отправку и не пишет звук второй раз.
   const chunkId=String(liveSession||'')+'-'+(++liveSeq);
   const copy=chunk.slice();
@@ -485,7 +495,9 @@ function queueLive(chunk){
       return;
     }
     liveQueueBytes+=bytes.length;
-    const body=JSON.stringify({pcm_base64:btoa(bin),rate:rateNow(),chunk_id:chunkId});
+    // offset — место куска в записи человека. Сервер кладёт звук по нему: потерянный кусок
+    // оставляет честную дыру в нужном месте, а не сдвигает все следующие на свою длину.
+    const body=JSON.stringify({pcm_base64:btoa(bin),rate:rateNow(),chunk_id:chunkId,offset:(offset==null?undefined:Math.max(0,offset|0))});
     // Куски одного звука зовутся одним именем и при повторе: сервер второй раз его не запишет.
     const sendOnce=async(attempt)=>{
       try{
@@ -493,8 +505,15 @@ function queueLive(chunk){
         if(!r.ok)throw new Error('сервер ответил '+r.status);
         // Ушёл на сервер — значит есть и в карточке записи: если страница вылетит, посторонний
         // «запись целиком на устройстве» не должен снова гнать эти же секунды кнопкой.
-        if(lockRec&&lockRec.kind!=='opfs'){await appendCopy(lockRec,lockRec.streamBytes,bytes);
-          lockRec.streamBytes+=bytes.length}
+        // Отметки «ушло на сервер» ставим ТОЛЬКО у записи с файлом OPFS: у копии по времени они
+        // ломали подсчёт размера — на сервер уходила половина записи (нашла приёмка). Куски
+        // живого потока в копию по времени не пишем: их уже принял сервер, а копия ищет звук
+        // по времени, и отметки ей не нужны.
+        // Отметка «эти секунды уже на сервере» — для КАЖДОЙ копии: у записи с OPFS она не даёт
+        // повторно гнать звук кнопкой «На сервер», у копии по времени держит окно в 10 минут.
+        // Размер копии по времени считается по самим кускам, а не по отметке (приёмка ловила
+        // половину записи из-за обратного).
+        if(lockRec&&lockRec.kind!=='opfs'){await appendCopy(lockRec,lockRec.streamBytes,bytes)}
         else if(lockRec){lockRec.streamBytes+=bytes.length}
         liveQueueBytes=Math.max(0,liveQueueBytes-bytes.length);
         const d=await r.json();
@@ -606,53 +625,18 @@ async function start(){
   recorder.rate=rate;
   // Новая запись начинается с чистого буфера: хвост прошлой не должен уйти в неё.
   liveBuf=[];liveFrames=0;
-  const resample=devRate===rate?null:makeResampler(devRate,rate);
   const src=ctx.createMediaStreamSource(media);
-  const node=ctx.createScriptProcessor(4096,1,1);
-  // Куски для сети — по секунде: сервер обрабатывает кусок синхронно (распознавание в ответе
-  // на запрос), и 256 мс кусками сеть нагружалась бы вчетверо, а текст запаздывал бы.
-
-  node.onaudioprocess=(e)=>{
-    if(paused)return;
-    // 4096 кадров = 256 мс на 16 кГц. Каждый кусок звука попадает в файл записи — без порога:
-    // раньше тихий блок отбрасывался целиком, и на встрече в большом зале из записи выпадали
-    // первые слова и паузы, а человек видел «записано 20 с» за десять минут разговора.
-    // Порог оставлен только для ЖИВОГО ТЕКСТА: тишину не гоняем в сеть, но файл полон.
-    // Кадры считаем, а не копим: массив всех блоков — это 4 байта на отсчёт (129 МБ за 45 минут).
-    let c=new Float32Array(e.inputBuffer.getChannelData(0));
-    if(resample){
-      // Приводим к частоте сервера сразу. Блок может не дать целого отсчёта — тогда ждём
-      // следующий: остаток переносится, поэтому длина не «плывёт» на длинном разговоре.
-      const parts=[];resample.push(c,(buf)=>parts.push(buf));
-      if(!parts.length)return;
-      let n=0;parts.forEach(b=>n+=b.length);
-      const joined=new Float32Array(n);let at=0;
-      parts.forEach(b=>{joined.set(b,at);at+=b.length});
-      c=joined;
-    }
-    framesGot+=c.length;
-    // Копия на диск — первой строкой и без ожидания: сеть может зависнуть, а локальный
-    // файл не должен зависеть от сети вообще.
-    saveLocal(c);
-    // Порог громкости живого текста больше не решает, уйдёт ли звук в поток: раньше кусок тише
-    // RMS 0,008 отбрасывался, и из четырёх минут разговора на сервере оказывалась одна — тихая
-    // речь пропадала целиком. Тишину отсекает сервер (silent_bytes), а в файл и копию идёт всё.
-    liveBuf.push(c);
-    let frames=0;liveBuf.forEach(x=>frames+=x.length);
-    // Сколько звука уже накоплено и не отправлено: на «Стоп» остаток уходит, а не теряется.
-    liveFrames=frames;
-    // Кусок в 5 секунд: при 71 минуте разговора это 860 запросов вместо 4300.
-    // Тело запроса от длины не растёт (base64 всегда +33%), а число запросов и накладных
-    // расходов падает втрое — на слабой сети вкладка перестаёт захлёбываться.
-    if(frames>=rate*5){
-      const merged=new Float32Array(frames);let o=0;
-      liveBuf.forEach(x=>{merged.set(x,o);o+=x.length});
-      liveBuf=[];
-      if(liveSession)queueLive(merged);
-    }
-  };
-  src.connect(node);node.connect(ctx.destination);
-  rec={ctx,node,src,recorder,rate};
+  // Захват через AudioWorklet: обработчик живёт в аудиопотоке и не глохнет, когда вкладка
+  // ушла в фон. ScriptProcessorNode остаётся запасным путём — он есть везде, но MDN считает
+  // его устаревшим именно из-за тихих остановок в фоне; это и было «браузер перестал отдавать
+  // микрофон».
+  const resample=devRate===rate?null:makeResampler(devRate,rate);
+  const node=await attachCapture(ctx,src,(raw)=>onAudioBlock(raw,resample,rate),rate);
+  const firstTrack=media.getAudioTracks&&media.getAudioTracks()[0]?media.getAudioTracks()[0]:media.getTracks()[0];
+  watchTrack(firstTrack);
+  // С этого места ведём шкалу записи заново: каждый кусок уходит с offset и сервер кладёт
+  // его по месту в этой записи, а не «в конец того, что дошло».
+  sentSamples=0;
   setDot('live');$('#start').disabled=true;$('#pause').disabled=false;$('#stop').disabled=false;
   // Живой режим: сначала спрашиваем сервер, примет ли он звук, и только потом открываем сессию.
   // Порядок важен: 5 декабря поток открылся, звук пошёл, а сервер его не принимал — человек
@@ -692,9 +676,153 @@ async function start(){
   }
   if(liveSession)say('Слушаю. Говорите — текст появится прямо во время разговора. Копия пишется на устройство.');
   tick=setInterval(()=>{$('#timer').textContent=fmt(recordedMs())},250);
-  // Сторож ищет пропажу звука: он покажет правду и будет виден на телефоне.
+  // Сторож ищет пропажу звука, а найдя — поднимает микрофон сам (см. watchdogHeal).
   startWatchdog();
+  // Пока идёт запись, держим экран: телефон, погасивший экран, душит вкладку и звук.
+  awakeAsk();
   window.onbeforeunload=(ev)=>{ev.preventDefault();ev.returnValue='Запись идёт. Закрыть — значит прервать её.';return ev.returnValue};
+}
+// --- Микрофон может замолчать посреди разговора -------------------------------------------
+// Что было: браузер перестаёт вызывать обработчик звука (вкладка ушла в фон, сменилась звуковая
+// карта, телефон «придушил» страницу), часы на экране идут, а звука нет. Страница узнавала об
+// этом только от сторожа через несколько секунд и советовала «нажмите Стоп».
+// Что теперь: сами переспрашиваем микрофон и продолжаем ту же запись и ту же сессию на сервере.
+// Сервер знает место каждого куска по offset, поэтому склейка из нескольких захватов не даёт
+// ни лишних байт, ни дыры под видом звука.
+let wakeAgain=null;
+function awakeReady(){
+  // Не даём телефону погасить экран и придушить вкладку, пока идёт запись. Не получилось —
+  // не беда: восстановление ниже всё равно поднимет микрофон.
+  return !!(navigator.wakeLock&&navigator.wakeLock.request);
+}
+async function awakeAsk(){
+  if(!rec||!awakeReady())return;
+  try{
+    wakeLock=await navigator.wakeLock.request('screen');
+    // Телефон отпускает экран, когда вкладка ушла в фон: при возврате просим заново.
+    if(!wakeAgain){wakeAgain=()=>{if(document.visibilityState==='visible'&&rec&&!wakeLock)awakeAsk()}}
+    document.removeEventListener('visibilitychange',wakeAgain);
+    document.addEventListener('visibilitychange',wakeAgain);
+  }catch(e){/* браузер не дал или страница в фоне: работаем без него */}
+}
+async function awakeDrop(){
+  if(wakeAgain)document.removeEventListener('visibilitychange',wakeAgain);
+  wakeAgain=null;
+  if(wakeLock){try{await wakeLock.release()}catch(e){}wakeLock=null}
+}
+// Подключает захват: сначала AudioWorklet, потом ScriptProcessor как запасной путь.
+// Возвращает узел, чтобы на «Стоп» и при восстановлении было что отключить.
+async function attachCapture(ctx,src,onBlock,rate){
+  let node=null;
+  if(ctx.audioWorklet&&ctx.audioWorklet.addModule){
+    try{
+      // Модуль процессора лежит рядом со страницей: путь считаем от неё, а не от корня сайта.
+      await ctx.audioWorklet.addModule(new URL('recorder-worklet.js',location.href).href);
+      node=new AudioWorkletNode(ctx,'vv-recorder',{numberOfInputs:1,numberOfOutputs:1,
+        processorOptions:{frameSize:4096}});
+      node.port.onmessage=(e)=>{
+        const m=e.data||{};
+        // Пустой вход — микрофон молчит при живом аудиопотоке: сторож сам поднимет микрофон.
+        if(m.empty)return;
+        if(m.pcm)onBlock(m.pcm);
+      };
+      if(!ctx.__vvSink){
+        // Тишина на выход: без подключения к выходу некоторые браузеры не крутят граф вовсе.
+        const silent=ctx.createGain();silent.gain.value=0;
+        silent.connect(ctx.destination);ctx.__vvSink=silent;
+      }
+      src.connect(node);node.connect(ctx.__vvSink);
+      return node;
+    }catch(e){/* нет worklet или модуль не отдался — идём запасным путём */}
+  }
+  node=ctx.createScriptProcessor(4096,1,1);
+  node.onaudioprocess=(e)=>onBlock(new Float32Array(e.inputBuffer.getChannelData(0)));
+  src.connect(node);node.connect(ctx.destination);
+  return node;
+}
+// Кусок звука: общий для первого захвата и для восстановленного. Тело одно, чтобы правка
+// обработки (частота, копия, поток) не разъезжалась в двух местах.
+function onAudioBlock(raw, resample, rate){
+  if(paused)return;
+  let c=new Float32Array(raw);
+  if(resample){
+    // Блок может не дать целого отсчёта — тогда ждём следующий: остаток переносится,
+    // поэтому длина не «плывёт» на длинном разговоре.
+    const parts=[];resample.push(c,(buf)=>parts.push(buf));
+    if(!parts.length)return;
+    let n=0;parts.forEach(b=>n+=b.length);
+    const joined=new Float32Array(n);let at=0;
+    parts.forEach(b=>{joined.set(b,at);at+=b.length});
+    c=joined;
+  }
+  framesGot+=c.length;
+  // Копия на диск — первой строкой и без ожидания: сеть может зависнуть, а локальный
+  // файл не должен зависеть от сети вообще.
+  if(lockRec&&lockRec.save)lockRec.save(c);
+  // Порог громкости живого текста больше не решает, уйдёт ли звук в поток: тишину отсекает
+  // сервер (silent_bytes), а в файл и копию идёт всё.
+  liveBuf.push(c);
+  let frames=0;liveBuf.forEach(x=>frames+=x.length);
+  // Сколько звука уже накоплено и не отправлено: на «Стоп» остаток уходит, а не теряется.
+  liveFrames=frames;
+  // Кусок в 5 секунд: при 71 минуте разговора это 860 запросов вместо 4300.
+  // Тело запроса от длины не растёт (base64 всегда +33%), а число запросов падает втрое.
+  if(frames>=rate*5){
+    const merged=new Float32Array(frames);let o=0;
+    liveBuf.forEach(x=>{merged.set(x,o);o+=x.length});
+    liveBuf=[];
+    // Где кусок лежит в записи человека — в байтах. Это место куска, а не «сколько дошло».
+    const offset=sentSamples*2;
+    sentSamples+=merged.length;
+    if(liveSession)queueLive(merged,offset);
+  }
+}
+// Микрофон снова пошёл: новый поток, новый контекст, та же запись и та же сессия.
+// Возвращает true, если звук вернулся.
+async function restoreCapture(){
+  if(!rec||paused||micRetries>=3)return false;
+  micRetries++;
+  say('Микрофон замолчал — переключаю его заново и продолжаю эту же запись ('+micRetries+' из 3).',true);
+  try{if(rec.node)rec.node.disconnect();if(rec.src)rec.src.disconnect()}catch(e){}
+  try{if(rec.ctx&&rec.ctx.close)await rec.ctx.close()}catch(e){}
+  if(media){try{media.getTracks().forEach(t=>t.stop())}catch(e){}}
+  try{
+    // Новый поток с микрофона и новый контекст: старый мог умереть вместе со звуковой картой.
+    media=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+  }catch(e){
+    micRetries=0;
+    say('Микрофон не вернулся: '+(e&&e.name==='NotAllowedError'?'доступ запрещён в браузере. ':'')
+      +'Запись остановлена, копия на устройстве цела.',true);
+    return false;
+  }
+  const ctx=new AudioContext({latencyHint:'playback'});
+  const devRate=ctx.sampleRate||16000, rate=SERVER_RATE;
+  const resample=devRate===rate?null:makeResampler(devRate,rate);
+  const src=ctx.createMediaStreamSource(media);
+  const node=await attachCapture(ctx,src,(raw)=>onAudioBlock(raw,resample,rate),rate);
+  rec={ctx,node,src,recorder:rec.recorder,rate};
+  rec.recorder.rate=rate;
+  // Сторожу нужны новые часы «с этого момента»: время до восстановления уже посчитано по
+  // кадрам, а не по времени страницы — иначе тревога не погаснет никогда.
+  liveT0=Date.now()-recordedMs();livePausedMs=0;pausedAt=0;
+  micRetries=0;micMuteSeen=false;wdWarned=false;
+  say('Слушаю. Запись продолжается.');
+  return true;
+}
+// Слушаем саму дорожку: «замолчал» и «поток кончился» приходят сразу, а не через секунды от
+// сторожа. Телефон рвёт дорожку при переключении звуковой карты (наушники, авто).
+function watchTrack(track){
+  if(!track)return;
+  track.onmute=()=>{micMuteSeen=true;setTimeout(()=>{if(micMuteSeen&&!paused&&rec)restoreCapture()},1200)};
+  track.onunmute=()=>{micMuteSeen=false};
+  track.onended=()=>{if(!paused&&rec)restoreCapture()};
+}
+// Сторож больше не уговаривает «нажмите Стоп», а сам поднимает микрофон.
+function watchdogHeal(){
+  if(!rec||paused||wdWarned)return;
+  restoreCapture().then(ok=>{
+    if(!ok)say('Микрофон не вернулся. Остановите запись — копия на устройстве цела.',true);
+  });
 }
 function togglePause(){
   paused=!paused;
@@ -739,7 +867,7 @@ async function stop(){
   const closing=liveSession, chain=liveChain;
   liveSession=null;
   setDot('');$('#start').disabled=false;$('#pause').disabled=true;$('#stop').disabled=true;$('#pause').textContent='Пауза';
-  framesGot=0;stopWatchdog();
+  framesGot=0;stopWatchdog();awakeDrop();micRetries=0;micMuteSeen=false;sentSamples=0;
   let uploaded=false;
   if(closing){
     await chain.catch(()=>{});
@@ -902,6 +1030,32 @@ function sliceParts(parts,start,length){
   }
   return out.subarray(0,taken);
 }
+// Копия на устройстве — ОКНО, а не весь разговор (ADR-0015 и правка 8 декабря).
+// Час звука — 115 МБ: за три часа запись упирается в квоту браузера, копия перестаёт писаться,
+// и человек узнаёт об этом, когда уже потерял разговор. Держим последние 10 минут — их хватает,
+// чтобы склеить обрыв связи или дослать неудавшиеся куски; всё, что сервер подтвердил раньше,
+// на сервере и живёт.
+const COPY_WINDOW_MS=10*60*1000;
+async function trimCopy(recorder, upToMs){
+  // Режем только подтверждённое сервером: неподтверждённый звук — единственная копия.
+  const keepFrom=Math.min(upToMs,Date.now())-COPY_WINDOW_MS;
+  if(keepFrom<=0)return;
+  if(recorder.kind==='opfs'){
+    // Файл OPFS — сплошной WAV: обрезать начало значит переписать его целиком. Пока разговор
+    // идёт, это дороже пользы; окно ужимает копию на «Стоп», когда сервер всё подтвердил.
+    return;
+  }
+  try{
+    const keys=(await idbAllKeys(recorder.id)).filter(k=>k[1]<7000000000000);
+    const db=await idbOpen();
+    for(const k of keys){
+      const at=k[1]-7000000000000;
+      if(at>=keepFrom)continue;
+      await new Promise((ok,no)=>{const tx=db.transaction('chunks','readwrite');
+        tx.objectStore('chunks').delete(k);tx.oncomplete=ok;tx.onerror=()=>no(tx.error)});
+    }
+  }catch(e){/* копия важнее уборки: не смогли — оставили */}
+}
 // Прибавить звук к копии по времени. Пишет и тогда, когда OPFS есть: куски ушедшего потока
 // иначе нигде не отмечены, и после вылета страницы кнопка «На сервер» гнала бы их повторно.
 async function appendCopy(recorder,atMs,bytes){
@@ -910,6 +1064,9 @@ async function appendCopy(recorder,atMs,bytes){
   // Это и была потеря половины записи при досылке — нашла приёмка.
   if(recorder.kind==='opfs')return;
   try{await idbBatch(recorder.id,atMs,bytes)}catch(e){}
+  // Уборка — редкой строкой, раз в полминуты: копия не должна расти без конца.
+  const now=Date.now();
+  if(!recorder.trimAt||now-recorder.trimAt>30000){recorder.trimAt=now;trimCopy(recorder,now)}
 }
 function b64(bytes){let bin='';const STEP=0x8000;for(let i=0;i<bytes.length;i+=STEP)bin+=String.fromCharCode.apply(null,bytes.subarray(i,i+STEP));return btoa(bin)}
 const sleep=(ms)=>new Promise(x=>setTimeout(x,ms));

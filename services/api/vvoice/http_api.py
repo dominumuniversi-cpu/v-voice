@@ -38,10 +38,12 @@ def _log_stream(message: str) -> None:
     Зачем журнал: когда звук не едет, журнал — единственное место, где это видно. В строках
     только числа и коды: здесь нет ни текста разговора, ни ключей.
     """
-    print("[stream] " + message)
+    # flush обязателен: в контейнере stdout буферизуется, и без него журнал приёма звука
+    # показывался с задержкой в блок — по нему нельзя было понять, идёт звук сейчас или нет.
+    print("[stream] " + message, flush=True)
 
 from .evidence import validate_item
-from .audio_stream import NoSpace, StreamClosed
+from .audio_stream import NoSpace, OffsetBehind, StreamClosed
 from .providers.wav_tools import WavRejected, read_wav
 from .models_check import check_models, list_models
 from .sessions import create_session, is_session_id
@@ -354,6 +356,14 @@ def _audio_stream(template: str, session_id: str, payload: dict[str, Any], strea
                               "free_bytes": free, "offset": streams.start(session_id).received})
     try:
         answer = streams.append(session_id, body, offset, rate=chunk_rate or 0)
+    except OffsetBehind as exc:
+        # Куски пришли из разных шкал: их место на записи сервер не знает. Отказ и принятое
+        # смещение — клиент досылает кусок без offset, и он ляжет в конец записи как раньше.
+        _log_stream("отказ " + session_id + ": offset " + str(offset) + " позади записи ("
+                    + str(exc.received) + "), кусок не принят")
+        return Response(409, {"error": "offset_behind", "session_id": session_id,
+                              "offset": exc.received,
+                              "message": "Смещение куска не совпало с записью: досылаю его без смещения."})
     except StreamClosed as exc:
         _log_stream("отказ " + session_id + ": приём уже закрыт, кусок с offset " + str(offset)
                     + " не принят")
@@ -371,8 +381,10 @@ def _audio_stream(template: str, session_id: str, payload: dict[str, Any], strea
     answer["session_id"] = session_id
     # Каждый пришедший кусок — одной строкой. Если звук «не передаётся», по журналу видно,
     # пришли ли куски вовсе и шли ли они с дырами и перекрытиями.
-    _log_stream("кусок " + session_id + ": письмо с offset " + str(offset) + ", принято "
-                + str(answer.get("received")) + ", записано " + str(answer.get("written"))
+    # Здесь offset — всегда смещение клиента (в этой ветке другого нет): 0 — это «клиент
+    # сказал ноль», а не «клиент промолчал», поэтому пометка одна.
+    _log_stream("кусок " + session_id + ": письмо с offset " + str(offset) + " (клиент)"
+                + ", принято " + str(answer.get("received")) + ", записано " + str(answer.get("written"))
                 + ", дыр " + str(answer.get("gaps")) + " (" + str(answer.get("gap_bytes"))
                 + " байт), повторов " + str(answer.get("repeated_bytes")))
     return Response(200, answer)
@@ -743,10 +755,14 @@ def handle(method: str, path: str, raw_body: str = "", *, sender: Any = None,
             # куска и не пишет его второй раз. Без него всё работает как раньше.
             _chunk = payload.get('chunk_id')
             _chunk = str(_chunk)[:64] if isinstance(_chunk, str) else ''
+            # Смещение куска в шкале записи клиента. Страница и приложение его присылают, старый
+            # поток — нет: тогда место куска по-прежнему считается по размеру файла на сервере.
+            _offset = payload.get('offset')
+            _offset = int(_offset) if isinstance(_offset, (int, float)) and _offset >= 0 else None
             try:
                 code, body = push_chunk(live_sessions, param, pcm, provider_factory=recognizer,
                                         gate=gate, store=store, streams=streams, rate=_rate,
-                                        chunk_id=_chunk)
+                                        chunk_id=_chunk, offset=_offset)
             except TypeError:
                 # Старый накопитель без частоты: живой поток важнее этого поля.
                 code, body = push_chunk(live_sessions, param, pcm, provider_factory=recognizer,

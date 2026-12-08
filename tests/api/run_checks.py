@@ -1686,6 +1686,20 @@ with _wave.open(str(_written), "rb") as _w:
 check("stream_header_has_lengths", _written.read_bytes()[:4] == b"RIFF"
       and int.from_bytes(_written.read_bytes()[40:44], "little") > 0)
 
+# Проверка токена до потока: в браузере запись растёт, а сервер не принимает ни байта.
+# 5 декабря так потерялись 154 минуты: звук жил в памяти страницы, и узнали об этом на «Стоп».
+from vvoice.live_sessions import LiveSessions as _LiveProbe  # noqa: E402
+_lp = _LiveProbe()
+_hp401 = _handle("POST", "/api/v1/sessions/probe0000000001/stream",
+                 json.dumps({"pcm_base64": _b64.b64encode(b"\x00" * 6400).decode()}),
+                 device_tokens=frozenset({"good"}), live_sessions=_lp)
+check("stream_probe_rejects_without_token", _hp401.status == 401, _hp401.status)
+_hp200 = _handle("POST", "/api/v1/sessions/probe0000000001/stream",
+                 json.dumps({"pcm_base64": "", "probe": True}),
+                 headers={"Authorization": "Bearer good"},
+                 device_tokens=frozenset({"good"}), live_sessions=_lp)
+check("stream_probe_accepts_with_token", _hp200.status == 200 and _hp200.body.get("ok") is True, _hp200.body)
+
 # Здоровье сервиса отвечает, сколько ещё можно записать: о конце места узнают заранее.
 from vvoice.live_sessions import LiveSessions as _LiveForHealth  # noqa: E402
 # /health читает живое состояние настроек. Здесь проверяется не настройка провайдеров,

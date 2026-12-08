@@ -68,7 +68,10 @@ def fake_understanding(system: str, user: str) -> dict:
                 "evidence": {"start_s": float(index * 3), "end_s": float(index * 3 + 3), "quote": phrase},
             })
     # summary — СПИСОК пунктов, как у настоящей модели: строка здесь превратилась бы в список букв.
-    summary = [phrase[:200] for phrase in sentences[:3]] or ["Речь не распознана."]
+    # Короткая запись («Нужно», «На») раньше попадала в выжимку одной строкой и выглядела как
+    # сломанная модель. Теперь выжимка — самая длинная фраза (то есть фраза с содержанием),
+    # и только если такой нет, берём что есть: пустой экран хуже короткого.
+    summary = [max(sentences, key=len)[:200]] if sentences else ["Речь не распознана."]
     return {
         "summary": summary,
         "items": items,

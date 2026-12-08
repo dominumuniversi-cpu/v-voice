@@ -24,7 +24,7 @@ from vvoice.connections_file import ConnectionFiles
 from vvoice.settings_file import SettingsFile
 from vvoice.runtime_settings import RuntimeSettings
 from vvoice.digest_store import DigestStore
-from vvoice.http_api import handle
+from vvoice.http_api import _route, handle
 from vvoice.live_sessions import LiveSessions
 from vvoice.audio_stream import AudioStreams
 from vvoice.export_sender import send_request
@@ -36,9 +36,10 @@ from vvoice.vad import VadConfig, VadGate
 
 # Запись стенда приходит одним запросом в base64: это в 4/3 раза больше самого звука плюс обёртка.
 # Потолок 12 МиБ резал пятиминутную запись (12,2 МиБ) — браузер получал отказ без объяснения, и на
-# сервере оставался обрывок. Держим предел в 200 МиБ: это ~2,5 часа звука одним файлом с запасом,
-# а вложенный `audio_base64` всё равно проверяется своим пределом (MAX_AUDIO_BYTES в sessions.py).
-MAX_BODY_BYTES = 200 * 1024 * 1024
+# сервере оставался обрывок. 200 МиБ резали запись 154 минуты (base64 вышел ~390 МиБ) — тот же отказ.
+# Держим 2 ГиБ: это ~10 часов звука одним файлом, дальше всё равно проверяется свой предел
+# MAX_AUDIO_BYTES в sessions.py (500 МиБ — ~4,5 часа; длиннее идёт только потоковыми кусками).
+MAX_BODY_BYTES = 2048 * 1024 * 1024
 
 
 class _SilentStream:
@@ -53,6 +54,10 @@ class _SilentStream:
 
     def transcribe_file(self, path: str) -> list:
         raise RuntimeError('своё распознавание работает по целому файлу, а не по кускам')
+
+
+# Своё распознавание работает не за деньги, и паузы ему нужны: VAD их не выкидывает.
+LOW_GATE_PROVIDERS = ('whisper', 'local', 'faster-whisper')
 
 
 def build_dependencies(settings: Settings, data_dir: Path) -> dict[str, Any]:
@@ -81,6 +86,27 @@ def build_dependencies(settings: Settings, data_dir: Path) -> dict[str, Any]:
     # Выбранная связка старше файла настроек: проверка связи и разбор должны видеть её же.
     runtime.bind_connections(connections)
 
+    def asr_source() -> Settings:
+        """Настройки распознавания, которые сервер реально использует: связка, иначе файл настроек.
+
+        Раньше эти три ветки (связки, файл настроек, окружение) собирались в двух местах по-разному,
+        и живой поток шёл в одну из них, а файл — в другую: Deepgram «работал», а кусок звука
+        уходил в Whisper по пустому пути. Один источник — одна правда.
+        """
+        conn = connections.active_for('asr')
+        if conn is not None:
+            provider = PROTOCOL_TO_ASR.get(conn.protocol, conn.protocol)
+            return _with(settings, asr_provider=provider, asr_key=conn.key or settings.asr_key,
+                         asr_model=conn.model or settings.asr_model,
+                         asr_base_url=conn.base_url or _own_asr_url(settings, provider))
+        chosen = runtime.asr()
+        provider = chosen['provider']
+        if not provider:
+            return settings
+        return _with(settings, asr_provider=provider, asr_key=chosen['key'] or settings.asr_key,
+                     asr_model=chosen['model'] or settings.asr_model,
+                     asr_base_url=chosen.get('base_url') or _own_asr_url(settings, provider))
+
     def asr_factory(path: str) -> Any:
         """Собирает распознавание на момент вызова: ключ мог поменяться только что."""
         # Живой текст приходит кусками и зовёт фабрику на каждый кусок. Распознавание файла там
@@ -88,21 +114,35 @@ def build_dependencies(settings: Settings, data_dir: Path) -> dict[str, Any]:
         # отвечал «нет такого файла», и живой текст не работал никогда. Для живого потока отдаём
         # провайдера без файла; файловый проход пошлёт звук ровно один раз.
         if not path or not os.path.exists(path):
-            return _live_asr(settings, connections)
-        conn = connections.active_for('asr')
-        if conn is not None:
-            provider = PROTOCOL_TO_ASR.get(conn.protocol, conn.protocol)
-            live = _with(settings, asr_provider=provider, asr_key=conn.key or settings.asr_key,
-                         asr_model=conn.model or settings.asr_model,
-                         asr_base_url=conn.base_url or _own_asr_url(settings, provider))
-            return make_asr_factory(live)(path)
-        chosen = runtime.asr()
-        provider = chosen['provider']
-        live = (settings if not provider else
-                _with(settings, asr_provider=provider, asr_key=chosen['key'] or settings.asr_key,
-                      asr_model=chosen['model'] or settings.asr_model,
-                      asr_base_url=chosen.get('base_url') or _own_asr_url(settings, provider)))
-        return make_asr_factory(live)(path)
+            return _live_asr(asr_source(), connections)
+        # Своё распознавание (Whisper на voice-asr) умеет и файл, и живой поток. Файл ему
+        # нужен и в живом маршруте: там он читает запись с диска, а не 100 мс из запроса.
+        live_settings = asr_source()
+        protocol = (live_settings.asr_provider or '').strip().lower()
+        if protocol in ('whisper', 'local', 'faster-whisper'):
+            from vvoice.providers.whisper_asr import LiveWhisper
+            own_url = _own_asr_url(live_settings, protocol) or os.environ.get('VV_ASR_URL', '')
+            return LiveWhisper(base_url=own_url or 'http://voice-asr:8090',
+                               language=(getattr(live_settings, 'asr_language', '') or 'ru'))
+        return make_asr_factory(live_settings)(path)
+
+    def _stream_recognizer(settings: Settings) -> Any:
+        """Распознавание кусками по настройкам. Одна функция на все места.
+
+        Раньше при подключённой связке Deepgram КАЖДЫЙ КУСОК уходил в разбор файла:
+        "не файл — значит живой поток" сбрасывало в общую фабрику, а та скачивала свежий
+        ключ (сеть) и ждала ответа облака по файлу. Отсюда полсотни секунд на кусок,
+        и живой текст не поспевал за разговором.
+        """
+        provider = (settings.asr_provider or '').strip().lower()
+        key = (settings.asr_key or '').strip()
+        if provider == 'deepgram' and key:
+            # main.py запускается как скрипт (python main.py): относительный импорт
+            # '.vvoice' здесь не находит родительского пакета и падает в 502.
+            from vvoice.providers.cloud_asr import DeepgramAsr
+            return DeepgramAsr(api_key=key, language=(getattr(settings, 'asr_language', '') or 'ru'),
+                               model=((settings.asr_model or '').strip() or 'nova-3'))
+        return None
 
     def _live_asr(settings: Settings, connections: Any) -> Any:
         """Распознавание для живого потока: умеет куски, но не файл.
@@ -111,15 +151,37 @@ def build_dependencies(settings: Settings, data_dir: Path) -> dict[str, Any]:
         провайдеры «загрузим файл целиком» в живом потоке честно молчат: придуманный текст
         хуже отсутствия текста, а запись всё равно разберётся после «Стоп».
         """
-        conn = connections.active_for('asr')
-        protocol = conn.protocol if conn is not None else (settings.asr_provider or '').strip().lower()
-        key = (conn.key if conn is not None else '') or settings.asr_key
+        # Настройки живого потока берём заново, а не у вызывающего: его Settings собраны на
+        # пустом пути и не знают выбранной связки. Отсюда молчаливый отказ — живой маршрут
+        # разбирал своё же распознавание как облачное и уходил в Deepgram без ключа, который
+        # отвечал разбором 100 мс и пустой строкой всю встречу.
+        settings = asr_source()
+        conn = None  # asr_source() уже учёл связку, файл настроек и окружение
+        protocol = (settings.asr_provider or '').strip().lower()
+        key = (settings.asr_key or '').strip()
         if protocol == 'speechmatics' and (key or '').strip():
-            from .vvoice.providers.speechmatics import SpeechmaticsAsr
-            from .vvoice.providers.ws_connect import connect_websocket
+            from vvoice.providers.speechmatics import SpeechmaticsAsr
+            from vvoice.providers.ws_connect import connect_websocket
             client = SpeechmaticsAsr(connect=connect_websocket, api_key=key.strip())
             client.open()
             return client
+        # Deepgram принимает кусок так же, как целый файл. Живой стриминг раньше умел ТОЛЬКО
+        # Speechmatics, поэтому у стенда (Deepgram подключён и работает) живой текст не
+        # появлялся никогда — человек говорил в тишину, а текст ждал «Стоп».
+        if protocol == 'deepgram' and (key or '').strip():
+            rich = _stream_recognizer(settings)
+            if rich is not None:
+                return rich
+        # Своё распознавание (Whisper на voice-asr) живой поток тоже умеет: провайдер режет
+        # кусок в WAV и отдаёт тем же маршрутом. Раньше здесь всегда возвращалась молчащая
+        # заглушка, и на стенде человек говорил в тишину до самого «Стоп».
+        if protocol in ('whisper', 'local', 'faster-whisper'):
+            from vvoice.providers.whisper_asr import LiveWhisper
+            # Живой поток режет звук по паузам: на 2-секундных кусках Whisper отвечает пустым,
+            # и текст не появлялся бы вовсе.
+            own_url = _own_asr_url(settings, protocol) or os.environ.get('VV_ASR_URL', '')
+            return LiveWhisper(base_url=own_url or 'http://voice-asr:8090',
+                               language=(getattr(settings, 'asr_language', '') or 'ru'))
         return _SilentStream()
 
     def _call_understanding(system: str, user: str) -> dict:
@@ -168,7 +230,15 @@ def build_dependencies(settings: Settings, data_dir: Path) -> dict[str, Any]:
         'recognizer': asr_factory,
         # Отсечение шума: без этого шум шёл в распознавание целиком, и код vad.py существовал,
         # но ни один запрос через него не проходил. None — только если человек сам выключил.
-        'gate': VadGate(config=VadConfig()) if settings.noise_gate else None,
+        # VAD оставляем только облаку, где неотправленный кадр — это деньги и приватность.
+        # Своему Whisper паузы нужны: с дырами в окне он слышит обрывки слов. Замер на стенде:
+        # с отсечением до распознавания доходило 0,15% звука и живой текст был пустым.
+        # VAD оставляем только облаку, где неотправленный кадр — это деньги и приватность.
+        # Своему Whisper нужен весь звук без дыр: VAD выбрасывает слабые слоги, и Whisper,
+        # съехав на другой звук, «слышит» титры вместо речи. Замер на стенде: с VAD живой текст
+        # был «А А А», без VAD — связные фразы.
+        'gate': (None if not settings.noise_gate or (settings.asr_provider or '').strip().lower()
+                 in LOW_GATE_PROVIDERS else VadGate(config=VadConfig())),
         # Отправка задач наружу. Без ключей интеграций маршрут честно отвечает 503:
         # настроек нет — значит и цели нет. С ключом задача уходит тем же отправителем.
         # Токен — по цели запроса: Helper, Jira и Bitrix24 разные сервисы и ждут разные ключи.
@@ -401,18 +471,35 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
         return True
 
+    def _refuse_without_token(self, method: str, path: str, token: str,
+                              deps: dict[str, Any]) -> dict[str, Any] | None:
+        """Ответ 401 для запроса без права входа — или None, если вход разрешён.
+
+        Зачем отдельно от handle(): решение «пускать/не пускать» должно приниматься ДО чтения
+        тела запроса. Тело — это звук в base64, и раньше человек без токена узнавал про размер
+        записи вместо того, что у него нет входа. Правило одно и то же, что в http_api: пустой
+        список токенов — сервер открыт, иначе токен обязан совпасть.
+        """
+        tokens = deps.get('device_tokens')
+        if not tokens:
+            return None
+        from vvoice.http_api import _authorized
+        if _authorized(token or None, tokens):
+            return None
+        hint = "Нужен токен устройства. Он выдаётся при настройке приложения."
+        given = (token or '').strip()
+        if given.startswith(("sk-", "ghp_", "ghs_")):
+            hint += " Похоже, вставлен ключ модели: он нужен ниже, в поле «Ключ» у выбранной связки, а не в токене."
+        elif given:
+            hint += " Токен не совпал с тем, что знает сервер."
+        return {"error": "unauthorized", "message": hint}
+
     def _dispatch(self, method: str) -> None:
         if method == 'GET' and (self._serve_page() or self._serve_asset() or self._serve_download()):
             return
         # Стенд живёт под /voice/ за nginx, и префикс приходит внутри пути. Без снятия
         # /voice/api/v1/health превратится в 404, хотя сервер здоров.
         self.path = _strip_prefix(self.path)
-        try:
-            raw = self._read_body()
-        except ValueError:
-            self._respond(413, {'error': 'too_large',
-                               'message': 'Запись больше допустимого размера.'})
-            return
         # Токен устройства приходит заголовком, а не в теле: тело — это звук, и лишний разбор
         # большого запроса ради одного поля нам не нужен. Для ссылок (прослушать запись, скачать
         # расшифровку) токен допустим и в строке запроса: браузер не умеет слать заголовок
@@ -421,7 +508,35 @@ class Handler(BaseHTTPRequestHandler):
         if not token and '?' in self.path:
             from urllib.parse import parse_qs
             token = (parse_qs(self.path.split('?', 1)[1]).get('token') or [''])[0].strip()
-        response = handle(method, self.path, raw, auth_token=token or None, **self.deps)
+        # Порядок проверок: сначала «свой ли ты», потом размер. Раньше тело читалось до
+        # авторизации, и человек без токена получал «Запись больше допустимого размера» —
+        # отказ не про его настоящую проблему. Огромное тело без токена не читаем вовсе:
+        # отвечаем 401 и закрываем соединение, не принимая мегабайты впустую.
+        refused = self._refuse_without_token(method, self.path, token, self.deps)
+        if refused is not None:
+            self._respond(401, refused, {'WWW-Authenticate': 'Bearer', 'Connection': 'close'})
+            self.close_connection = True
+            return
+        try:
+            raw = self._read_body()
+        except ValueError:
+            self._respond(413, {'error': 'too_large',
+                               'message': 'Запись больше допустимого размера.'})
+            return
+        try:
+            response = handle(method, self.path, raw, auth_token=token or None, **self.deps)
+        except Exception:  # noqa: BLE001 — ответ наружу вместо тихого обрыва соединения
+            # Любое исключение в маршруте раньше роняло поток запроса: клиент видел пустой ответ
+            # (nginx отдавал 502), и причина оставалась только в журнале. Теперь — 500 по-русски.
+            import traceback
+            traceback.print_exc()
+            self._respond(500, {'error': 'internal',
+                                'message': 'Сервер не смог обработать запрос. Подробности — в журнале сервера.'})
+            return
+        if response is None:
+            # Ветка без ответа — это ошибка ветки, а не молчание сервера: говорим прямо.
+            self._respond(500, {'error': 'internal', 'message': 'Ветка запроса не вернула ответ.'})
+            return
         self._respond(response.status, response.body, response.headers)
 
     def do_GET(self) -> None:  # noqa: N802 — имена заданы http.server
@@ -515,3 +630,5 @@ def main() -> int:
 
 if __name__ == '__main__':
     raise SystemExit(main())
+
+

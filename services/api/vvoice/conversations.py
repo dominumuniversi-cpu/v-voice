@@ -1,4 +1,4 @@
-﻿"""Журнал разговоров для экрана «Разговоры».
+"""Журнал разговоров для экрана «Разговоры».
 
 Зачем это отдельный модуль: список собирается из двух каталогов на диске (звук и разбор),
 а не из базы, — и правило «что считать разговором» должно быть в одном месте, чтобы экран,
@@ -80,8 +80,13 @@ def list_conversations(audio: AudioStore | None, digests: DigestStore | None) ->
         # Длительность — из заголовка самого файла. Не прочитался — честный 0
         # («длину не знаем»), а не величина, посчитанная по чужой частоте.
         seconds = wav_seconds(path) or 0
+        # Отметка «микрофон ничего не слышал»: журнал говорит об этом словами, а не только
+        # «звук сохранён». 7 декабря 13 минут разговора оказались 133 секундами телевизора,
+        # и человек искал поломку в файле.
+        marked = (path.parent / (path.stem + '.silent')).exists()
         by_id[session_id] = {"session_id": session_id, "started": started, "size": size,
-                             "duration_s": seconds, "has_audio": True, "ready": False}
+                             "duration_s": seconds, "has_audio": True, "ready": False,
+                             "silent_mic": bool(marked)}
 
     for session_id, path in digest_files.items():
         digest = digests.load(session_id) if digests is not None else None

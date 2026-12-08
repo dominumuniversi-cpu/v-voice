@@ -104,6 +104,7 @@ def push_chunk(
     streams: Any = None,
     rate: int = 0,
     chunk_id: str = '',
+    offset: int | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Отправляет кусок в распознавание и возвращает (код, ответ с накопленным текстом)."""
     if not is_session_id(session_id):
@@ -123,7 +124,7 @@ def push_chunk(
         state = sessions.state_for(session_id)
         provider = sessions.provider_for(session_id, provider_factory)
         # Без замка сессии живой путь обязан работать так же: звук в файл, потом распознавание.
-        _put_any(store, streams, session_id, pcm, rate, chunk_id)
+        _put_any(store, streams, session_id, pcm, rate, chunk_id, offset)
         return _run_and_answer(provider, state, pcm, gate,
                                _file_for(store, session_id, provider, streams))
     # Куски одного разговора идут по очереди: распознаватель общий, и два потока в нём
@@ -136,7 +137,7 @@ def push_chunk(
         provider = sessions.provider_for(session_id, provider_factory)
         # Кусок звука сначала ложится в файл записи, и только потом его читает распознавание:
         # свой Whisper берёт звук с диска, а не сто миллисекунд из запроса.
-        _put_any(store, streams, session_id, pcm, rate, chunk_id)
+        _put_any(store, streams, session_id, pcm, rate, chunk_id, offset)
         # Своему распознаванию отдаём записанный файл целиком: в нём весь звук разговора
         # по порядку, и Whisper слышит фразы, а не «А» и «На».
         __file_path = _file_for(store, session_id, provider, streams)
@@ -145,7 +146,7 @@ def push_chunk(
         lock.release()
 
 def _put_any(store: Any, streams: Any, session_id: str, pcm: bytes, rate: int = 0,
-             chunk_id: str = '') -> None:
+             chunk_id: str = '', offset: int | None = None) -> None:
     """Кладёт кусок во все накопители, которые умеют дозапись.
 
     Оба, а не первый удачный: запись (store) и поток (streams) читают разные части сервиса,
@@ -155,11 +156,49 @@ def _put_any(store: Any, streams: Any, session_id: str, pcm: bytes, rate: int = 
     """
     for holder in (streams, store):
         if holder is not None and hasattr(holder, 'append'):
-            _put_on_disk(holder, session_id, pcm, rate, chunk_id)
+            _put_on_disk(holder, session_id, pcm, rate, chunk_id, offset)
+
+
+def _takes_offset(append: Any) -> bool:
+    """Принимает ли append смещение: дозапись разговора куском, а не сохранение целого файла."""
+    try:
+        signature = inspect.signature(append)
+    except (TypeError, ValueError):
+        return False
+    params = list(signature.parameters.values())
+    if any(getattr(p.kind, 'name', '') == 'VAR_POSITIONAL' for p in params):
+        return True
+    if 'offset' in signature.parameters:
+        return True
+    kinds = {getattr(p.kind, 'name', '') for p in params}
+    positional = [p for p in params if getattr(p.kind, 'name', '') in ('POSITIONAL_ONLY', 'POSITIONAL_OR_KEYWORD')]
+    return len(positional) >= 3
+
+
+def _is_repeat(holder: Any, session_id: str, pcm: bytes) -> bool:
+    """Тот же звук, что уже лежит в конце записи: повторная отправка, а не новая речь.
+
+    Зачем: клиент с подписью куска (chunk_id), переславший тот же кусок после сбоя связи,
+    раньше клал его второй раз, и разговор становился длиннее, чем был. Смещение «конец
+    записи» этого повтора от новой секунды не отличает, а совпадение байт с хвостом файла —
+    отличает. Без chunk_id не включаем: сплошной тон без подписи — это настоящие секунды.
+    """
+    try:
+        path = holder.path_for(session_id)
+        if path is None or not pcm:
+            return False
+        size = path.stat().st_size
+        if size - 44 < len(pcm):
+            return False
+        with open(path, 'rb') as handle:
+            handle.seek(size - len(pcm))
+            return handle.read(len(pcm)) == pcm
+    except OSError:
+        return False
 
 
 def _put_on_disk(holder: Any, session_id: str, pcm: bytes, rate: int = 0,
-                 chunk_id: str = '') -> bool:
+                 chunk_id: str = '', offset: int | None = None) -> bool:
     """Кладёт живой кусок в файл записи: поток WAV или собранную запись.
 
     Возвращает True, если звук действительно лёг в файл. Ошибки не мешают тексту: файл
@@ -172,25 +211,62 @@ def _put_on_disk(holder: Any, session_id: str, pcm: bytes, rate: int = 0,
         return False
     try:
         start, append = getattr(holder, 'start', None), getattr(holder, 'append', None)
-        if callable(append) and inspect.signature(append).parameters.get('offset') is not None:
+        # Признак накопителя потока: у его append есть дозапись, то есть четыре аргумента
+        # (session_id, pcm, смещение, [частота]). Догадка по НАЗВАНИЮ параметра уже ломалась:
+        # у страницы и телефона третий аргумент называется по-своему, и append шёл запасным
+        # путём. Число аргументов одинаково у всех, кто умеет дозапись.
+        if callable(append) and _takes_offset(append):
             # Накопитель потока: у него append(session_id, pcm, offset) и растёт по offset.
-            state = start(session_id) if callable(start) else None
-            # Смещение — начало текущей части плюс уже записанное в ней. После смены частоты
-            # файл начинается заново, и его размер сам по себе шкалу телефона не повторяет:
-            # с ним куски новой части падали в «уже записано» и разговор терялся (нашла приёмка).
-            try:
-                size = max(0, state.path.stat().st_size - 44) if state is not None else 0
-            except OSError:
-                size = 0
-            part = int(getattr(state, 'base', 0) or 0) if state is not None else 0
-            shown = part + size
+            # Состояние смотрим, не заводя приём: start() каждый раз выставляет «принято» по
+            # размеру файла, и счётчик приёма обнулялся прямо на этом чтении (проверено тестом).
+            # peek_state() — тот же взгляд, но без побочных действий.
+            _peek = getattr(holder, 'peek_state', None) or getattr(holder, 'current', None) or getattr(holder, 'state', None)
+            state = _peek(session_id) if callable(_peek) else (
+                start(session_id) if callable(start) else None)
+            # Смещение клиента — настоящая шкала записи, и оно главнее догадки по размеру файла.
+            # Догадка «начало части плюс размер» знает только то, что дошло до сервера: если
+            # кусок потерялся, все следующие ложились на его место и в файле появлялись лишние
+            # байты (разговор удлинялся, а время реплик уезжало). Клиент знает, откуда кусок в
+            # его записи, и повтор его будет опознан по смещению, а не по размеру файла.
+            # Клиент без смещения (страница и телефон до этой правки) присылает только звук.
+            # Повтор куска узнаём до всякой арифметики: тот же звук под тем же именем — это
+            # пересылка после сбоя связи, а не новая секунда разговора. Иначе повтор удлинял
+            # запись («записал 3 минуты, а в файле 4»). Нужна подпись куска (chunk_id):
+            # без неё сплошной тон — это настоящие секунды записи, а не повтор.
+            if offset is None and chunk_id and _is_repeat(holder, session_id, pcm):
+                return True, None
+            if offset is not None:
+                shown = max(0, int(offset))
+            else:
+                # Смещение — начало текущей части плюс уже записанное в ней. После смены частоты
+                # файл начинается заново, и его размер сам по себе шкалу телефона не повторяет:
+                # с ним куски новой части падали в «уже записано» и разговор терялся (нашла приёмка).
+                # Ориентир — тот, где заканчивается запись СЕЙЧАС: «принято» живёт в памяти,
+                # а файл растёт на диске, и после перечитывания отрезка они расходятся.
+                try:
+                    path = holder.path_for(session_id)
+                    size = max(0, path.stat().st_size - 44) if path is not None else 0
+                except (OSError, AttributeError, TypeError):
+                    size = 0
+                part = int(getattr(state, 'base', 0) or 0) if state is not None else 0
+                shown = part + size
+            if offset is not None:
+                # Шкала частей заводится ОДИН РАЗ при открытии приёма. Двигать её на каждом
+                # куске нельзя: точка отсчёта уезжала вперёд, и кусок с прежним смещением
+                # выглядел «позади записи» (сервер отвечал 409 на законный кусок).
+                _part = getattr(holder, 'begin_part', None)
+                if state is not None and not getattr(state, 'opened', False) and callable(_part):
+                    _part(session_id)
             # Частота, если накопитель её знает: без неё файл объявит 16 кГц, а звук будет 48 —
             # и разговор на 15 минут окажется «на 5».
             if rate > 0:
-                append(session_id, pcm, shown, rate=rate)
+                answer = append(session_id, pcm, shown, rate=rate)
             else:
-                append(session_id, pcm, shown)
-            return True
+                answer = append(session_id, pcm, shown)
+            # Сколько принято на самом деле — наружу: по этому числу клиент без подписи offset
+            # узнаёт следующее место в своей записи (тогда его не досочиняем).
+            _got = int(answer.get('received') or 0) if isinstance(answer, dict) else 0
+            return True, (_got or None)
         path = holder.path_for(session_id) if hasattr(holder, 'path_for') else None
         taken = max(0, path.stat().st_size - 44) if path is not None else 0
         holder.append(session_id, pcm, taken)

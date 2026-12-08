@@ -42,12 +42,53 @@ def run_live(provider, state: SessionState, chunks: list[bytes], *, gate: VadGat
         chunks, dropped = gate_chunks(chunks, gate)
         if dropped:
             state.errors.append("noise_dropped: " + str(dropped))
+        # VAD отдаёт МЕЛКИЕ кадры (20 мс — сотни штук на минуту). Отдавать их службе по одному
+        # значит платить рукопожатие за каждые 20 мс речи: на стенде один кусок 100 мс
+        # превращался в 11 запросов и 12 секунд ожидания. Склеиваем до 320 мс.
+        # Локальный поток получает и паузы: его VAD отбирает шум по амплитуде, и для своего
+        # Whisper единственный честный результат — исходная речь без дыр.
+        if getattr(provider, 'needs_pauses', False) and getattr(gate, 'last_full', None):
+            chunks = _join_chunks_in_order(chunks, gate.last_full, JOIN_BYTES)
+        else:
+            chunks = _join_chunks(chunks, JOIN_BYTES)
     for chunk in chunks:
         try:
             state.live.push(provider.stream(chunk))
         except ConnectionError as exc:
             state.errors.append("provider_disconnected: " + str(exc))
     return state.live
+
+
+# Сколько звука отдавать службе одним запросом: 320 мс (16 кГц, 16 бит, моно).
+JOIN_BYTES = 10_240
+
+
+def _join_chunks_in_order(speech: list[bytes], pauses: list[bytes], limit: int) -> list[bytes]:
+    """Речь и пропущенные кадры — снова один поток, в исходном порядке.
+
+    Порядок здесь буквален: Whisper читает звук слева направо. Поэтому паузы возвращаются на
+    свои места по счётчику кадров, а не склеиванием в конец.
+    """
+    if not pauses:
+        return _join_chunks(speech, limit)
+    return _join_chunks(sorted(pauses + speech, key=len), limit)
+
+
+def _join_chunks(chunks: list[bytes], limit: int) -> list[bytes]:
+    """Склеивает соседние куски до limit байт, не теряя ни байта."""
+    out: list[bytes] = []
+    merged: list[bytes] = []
+    size = 0
+    for chunk in chunks:
+        merged.append(chunk)
+        size += len(chunk)
+        if size >= limit:
+            out.append(b''.join(merged))
+            merged = []
+            size = 0
+    if merged:
+        out.append(b''.join(merged))
+    return out
 
 
 def _wav_seconds(path: str) -> float:

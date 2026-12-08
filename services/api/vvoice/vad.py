@@ -62,6 +62,11 @@ class VadGate:
     silence_frames: int = 0
     preroll: list[bytes] = field(default_factory=list)
     _history: list[float] = field(default_factory=list)
+    # Всё, что не ушло в распознавание, но должно остаться в живом звуке: паузы, тихие куски.
+    # Заодно запоминаем и пропущенные кадры, чтобы вернуть поток в исходном порядке: для
+    # своего Whisper важно не «что отправили», а «весь звук без дыр и без перестановок».
+    kept: list[bytes] = field(default_factory=list)
+    passed: list[bytes] = field(default_factory=list)
 
     def _update_floor(self, db: float) -> None:
         """Адаптивный шумовой пол: берём 20-й перцентиль последних ~2.5 с."""
@@ -75,6 +80,8 @@ class VadGate:
 
     def push(self, frame: bytes) -> bool:
         """Принимает один кадр (20 мс). Возвращает True, если кадр нужно отправить в ASR."""
+        self._seq = getattr(self, '_seq', 0) + 1
+        self.passed.append((self._seq, frame))
         db = frame_dbfs(frame)
         self._update_floor(db)
 
@@ -95,6 +102,7 @@ class VadGate:
                     self.speaking = False
                     self.speech_frames = 0
                     self.preroll.clear()
+                    self.kept.append(frame)
             return self.speaking
 
         if loud_enough:
@@ -102,7 +110,30 @@ class VadGate:
             self.speech_frames = 1
             self.silence_frames = 0
             return True
+        self.kept.append(frame)
         return False
+
+    def take_all(self) -> list[bytes]:
+        """Весь звук, что прошёл с прошлого вызова, в исходном порядке.
+
+        Раньше возвращались только отброшенные кадры, и склейка с речью теряла их места:
+        в окне получался перемешанный звук. Здесь речь и паузы идут вперемешку, как в записи.
+        """
+        out = [frame for _, frame in sorted(self.passed)]
+        self.passed = []
+        self.kept = []
+        return out
+
+    def take_kept(self) -> list[bytes]:
+        """Отдать накопленные паузы и тихие куски.
+
+        Раньше отброшенные кадры просто выбрасывались, и окно живой речи получалось с дырами:
+        на своём Whisper это дало 0,15% звука от исходного — живой текст не появлялся вовсе.
+        Смысл отсечения был в деньгах облака; для своего распознавания выбрасывать паузы
+        незачем, а склеенное без дыр окно Whisper понимает правильно.
+        """
+        out, self.kept = self.kept, []
+        return out
 
     def flush_preroll(self) -> list[bytes]:
         """Отдать накопленный преролл (после старта речи) — один раз на реплику."""
