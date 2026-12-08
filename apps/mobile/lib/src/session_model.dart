@@ -6,6 +6,37 @@
 class SessionModel {
   SessionModel({this.voices = 0, this.level = 0.0});
 
+  /// Счётчик идёт от часов, а не от числа тиков: пропущенный на загруженном телефоне
+  /// тик вычел бы из записи секунду, которой в ней нет.
+  DateTime? _startedAt;
+  int _pausedSeconds = 0;
+
+  /// Начать отсчёт с нуля: новая запись — новые часы.
+  void begin() {
+    _startedAt = DateTime.now();
+    _pausedSeconds = 0;
+    seconds = 0;
+    marks.clear();
+    alerted = false;
+  }
+
+  /// Продолжить после паузы: секунды паузы в записи не будут.
+  void resumeAt(DateTime startedAt, int pausedSeconds) {
+    _startedAt = startedAt;
+    _pausedSeconds = pausedSeconds;
+  }
+
+  DateTime? get startedAt => _startedAt;
+  int get pausedSeconds => _pausedSeconds;
+
+  /// Часы по настоящему времени с начала записи: секунды идут только пока идёт запись.
+  void sync({required bool recording}) {
+    final started = _startedAt;
+    if (started == null || !recording) return;
+    seconds = DateTime.now().difference(started).inSeconds - _pausedSeconds;
+    if (seconds < 0) seconds = 0;
+  }
+
   int seconds = 0;
   int voices;
   double level; // 0.0 .. 1.0 — текущий уровень сигнала

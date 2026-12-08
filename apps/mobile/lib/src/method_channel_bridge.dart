@@ -115,6 +115,17 @@ class MethodChannelBridge implements RecordingBridge {
     }
   }
 
+  /// Когда служба последний раз отчиталась об ошибке (мс с загрузки устройства), 0 — не было.
+  /// Экран сравнивает с тем, что он уже показал: событие в момент старта он мог пропустить.
+  @override
+  Future<int> lastErrorAt() async {
+    try {
+      return (await _method.invokeMethod<int>('lastErrorAt')) ?? 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
   /// Живое состояние службы: прямой вопрос вместо ожидания события.
   @override
   Future<String> currentState() async {

@@ -66,6 +66,9 @@ class RecordingChannel(private val context: Context, messenger: BinaryMessenger)
                 "readSteps" -> result.success(CrashLog.read(context))
                 // Сессия, куда служба записи уже дослала звук целиком (пусто — ещё нет).
                 "acceptedSession" -> result.success(RecordingLink.acceptedSession)
+                // Когда последняя ошибка ушла экрану (мс с загрузки телефона, 0 — не было).
+                // Экран спрашивает при открытии: событие он мог пропустить, пока его не было.
+                "lastErrorAt" -> result.success(RecordingLink.lastErrorAt)
                 // Догон звука: экран просит службу дослать накопленное (она живёт и в фоне).
                 "requestSync" -> { sendAction(RecordingService.ACTION_SYNC); result.success("ok") }
                 // Адрес сервера и ключ — службе: она досылает звук сама, даже когда экрана нет.
@@ -196,11 +199,21 @@ class RecordingChannel(private val context: Context, messenger: BinaryMessenger)
         // выданы, но не видно главного — дошло ли дело до запуска записи.
         CrashLog.step(context, "старт записи, микрофон разрешён: " + RecordingPermissions.hasMicrophone(context))
         if (!RecordingPermissions.hasMicrophone(context)) return "denied"
+        // Устройство без микрофона или «лишний» микрофон (не в воде, а занят звонком) не даёт
+        // открыть звук. Отказ говорим ДО подъёма службы: иначе телефон пять секунд висит
+        // с «Готовлю…», а служба потом гаснет и человек не знает почему.
+        if (!RecordingPermissions.microphoneAvailable(context)) {
+            CrashLog.step(context, "старт записи: микрофона на устройстве нет")
+            emitError("mic_unavailable")
+            return "mic_unavailable"
+        }
+        RecordingLink.lastErrorAt = 0L
         val intent = Intent(context, RecordingService::class.java)
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent)
             else context.startService(intent)
             state = "recording"
+            CrashLog.step(context, "старт записи: служба поднимается")
             "ok"
         } catch (e: ForegroundServiceStartNotAllowedException) {
             Log.w(TAG, "start denied by system: " + e.message)
@@ -304,7 +317,16 @@ class RecordingChannel(private val context: Context, messenger: BinaryMessenger)
             appContext?.let { ctx -> CrashLog.step(ctx, "событие: state=" + newState + ", подписчик: " + (eventSink != null)) }
             emitToFlutter(mapOf("type" to "state", "value" to newState))
         }
-        fun emitError(code: String) { emitToFlutter(mapOf("type" to "error", "code" to code)) }
+        /**
+         * Ошибка записи словами-кодом — сразу и экрану, и в последнюю ошибку.
+         *
+         * Делаем оба: событие теряется, если экран ещё не подписался (на Android подписка
+         * EventChannel приходит чуть позже onResume), а последняя ошибка живёт и ждёт вопроса.
+         */
+        fun emitError(code: String) {
+            RecordingLink.lastErrorAt = android.os.SystemClock.elapsedRealtime()
+            emitToFlutter(mapOf("type" to "error", "code" to code))
+        }
 
         /** Уровень 0..1 для индикатора — тот же формат и имя поля, что в iOS. */
         fun emitLevel(rms: Float) { emitToFlutter(mapOf("type" to "level", "value" to rms)) }

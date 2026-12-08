@@ -64,6 +64,10 @@ abstract class RecordingBridge {
   /// Нужно для честной сверки сразу после старта, когда событие и ответ идут вразнобой.
   Future<String> currentState() async => '';
 
+  /// Когда служба последний раз сообщала об ошибке (мс устройства, 0 — не было).
+  /// Тестовый бридж ошибок не хранит — и это видно по нулю.
+  Future<int> lastErrorAt() async => 0;
+
 
 }
 
@@ -84,7 +88,12 @@ class RecordingError {
         // Причина без объяснения читается как «ничего не произошло».
         return 'Телефон не дал включить запись. Закройте другие приложения и нажмите «Слушаю» ещё раз.';
       case 'mic_unavailable':
-        return 'Микрофон занят другим приложением. Закройте его и попробуйте снова.';
+        return 'Микрофон недоступен: его нет на устройстве или он занят другим приложением. Закройте его и нажмите «Слушаю» ещё раз.';
+      case 'mic_silent':
+        // Android 11+ не отдаёт микрофон приложению с признаком тревоги (звонок, другой
+        // диктофон): AudioRecord при этом «работает», но отдаёт нули. Человек должен
+        // узнать это сразу, а не по пустой расшифровке через час.
+        return 'Микрофон отдаёт тишину: его держит звонок или другое приложение. Завершите звонок и нажмите «Слушаю» ещё раз.';
       case 'session_failed':
       case 'engine_failed':
         return 'Не удалось включить запись на этом устройстве. Перезапустите приложение.';
@@ -393,18 +402,41 @@ class RecordingController {
   /// пять секунд — заведомо больше, чтобы не рубить честный старт на медленном телефоне.
   static const int confirmTimeoutMs = 5000;
 
+  /// Когда началась текущая подготовка: по ней «Готовлю…» перестаёт быть вечным.
+  DateTime? _preparingSince;
+
   Future<String> start() async {
     if (state == RecordingState.recording) return 'ok';
+    // Готовка висит дольше шести секунд — службы не дождались. Раньше экран запирал
+    // кнопку навсегда («возврат раньше, чем служба подтвердила старт»), и приложение
+    // выглядело мёртвым. Теперь повтор разрешён, а счётчик просто сбрасывается.
+    final since = _preparingSince;
+    if (state == RecordingState.preparing &&
+        (since == null || DateTime.now().difference(since).inSeconds > 6)) {
+      _preparingSince = null;
+    }
+    // Идёт подготовка, которая ещё не застряла, — второй проход не нужен, и «Готовлю…»
+    // остаётся честным. Застрявшую разрешаем пропустить: она уже соврала человеку.
+    if (state == RecordingState.preparing && _preparingSince != null) return 'preparing';
     lastError = '';
     // «Готовлюсь» ставим ДО вызова натива: служба может подтвердить старт раньше,
     // чем вернётся ответ, и поздняя установка перетёрла бы уже пришедшее "recording".
     state = RecordingState.preparing;
+    _preparingSince = DateTime.now();
     _awaitServiceConfirmation();
     _emit();
     final result = await bridge.start();
+    _preparingSince = null;
     if (result == 'ok') {
-      // "ok" значит «служба запущена», а не «микрофон открыт»: настоящий старт подтверждает
-      // служба событием "recording". Если оно уже пришло — состояние уже recording.
+      // Служба отвечает "ok" сразу после startForegroundService — до того, как откроется
+      // микрофон. Если за пару секунд она не сказала ни "recording", ни ошибку, спрашиваем
+      // её напрямую: иначе экран остался бы на «Готовлю…» и человек решил бы, что запись
+      // не началась, хотя она идёт (или наоборот — что идёт, хотя уже упала).
+      Future<void>.delayed(const Duration(milliseconds: 1500), () async {
+        if (state != RecordingState.preparing) return;
+        final live = await refreshState();
+        if (!_changes.isClosed) _changes.add(live);
+      });
     } else {
       state = RecordingState.idle;
       lastError = RecordingError.explain(result);

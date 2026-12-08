@@ -1,7 +1,7 @@
 name: v_voice
 description: Умный диктофон — слушает, расшифровывает и разбирает разговор.
 publish_to: "none"
-version: 0.4.21+43
+version: 0.4.22+44
 
 environment:
   sdk: ">=3.5.0 <4.0.0"
@@ -12,7 +12,9 @@ dependencies:
     sdk: flutter
   # Работа в фоне и состояния приложения: нужна, чтобы честно показать «запись остановлена системой».
   widget_lifecycle: ^1.0.0
-  http: ^1.2.2
+  # Версия держится на 1.5.0: в 1.6.0 пакет берёт MediaType из mime 2.x, а mime 2.x
+  # этот тип убрал, и сборка APK падает. 1.5.0 собирается.
+  http: 1.5.0
   shared_preferences: ^2.3.2
 
 dev_dependencies:

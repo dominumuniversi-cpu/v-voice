@@ -71,6 +71,9 @@ class ListenScreen extends StatefulWidget {
 
 class _ListenScreenState extends State<ListenScreen> {
   final SessionModel session = SessionModel();
+  /// Когда началась пауза и сколько секунд пауз было до неё: часы вычитают их.
+  DateTime? _pausedAt;
+  int _pausedBase = 0;
   Timer? _ticker;
 
   /// Подписка на изменения записи. Без неё экран узнавал о старте и отказах службы
@@ -89,6 +92,8 @@ class _ListenScreenState extends State<ListenScreen> {
 
   /// Уже отправленных кусков: контроллер хранит только последний, поэтому сравниваем счётчик.
   int _sentChunks = 0;
+
+  Timer? _pumpTimer;
 
   /// Сколько кусков оказались тишиной и не ушли в сеть.
   int _quietChunks = 0;
@@ -582,6 +587,33 @@ class _ListenScreenState extends State<ListenScreen> {
     ],
   );
 
+  /// Что уже показано человеку из ошибок службы. Служба говорит и событием, и живьём —
+  /// одна и та же ошибка не должна всплыть дважды.
+  String _shownError = '';
+  int _errorSeenAt = 0;
+
+  /// Последняя ошибка службы, которую экран мог пропустить.
+  ///
+  /// Когда: экран открылся, запись готовится или идёт, но ошибки не было. Тогда спрашиваем
+  /// службу напрямую. Без этого отказ «микрофон не создан» при закрытом экране терялся,
+  /// и приложение выглядело мёртвым: кнопка вернулась, а почему — ни слова.
+  Future<void> _checkNativeError() async {
+    final c = widget.controller;
+    if (c.state != RecordingState.preparing && c.state != RecordingState.recording) return;
+    final at = await c.bridge.lastErrorAt();
+    if (at <= 0 || at <= _errorSeenAt) return;
+    _errorSeenAt = at;
+    await c.refreshState();
+    if (!mounted) return;
+    final shown = c.lastError;
+    if (shown.isNotEmpty && shown != _shownError) {
+      _shownError = shown;
+      // Показ один раз: тост — подсказка, а строка ошибки остаётся на экране.
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(shown)));
+    }
+    if (mounted) setState(() {});
+  }
+
   /// Старт с проверкой согласия: без него запись не начинается вовсе.
   Future<void> _startWithConsent() async {
     // Повторное нажатие, пока идёт подготовка, ничего не запускает: иначе два прохода
@@ -655,6 +687,10 @@ class _ListenScreenState extends State<ListenScreen> {
       await widget.controller.noteStep('экран: адрес сервера не задан — отправка не пойдёт');
     }
     await widget.controller.noteStep('старт записи');
+    // Часы начинаются здесь, а не по событию натива: между нажатием и подтверждением
+    // проходит до секунды, и эта секунда настоящего разговора тоже часть записи.
+    session.begin();
+    if (mounted) setState(() {});
     final outcome = await widget.controller.start();
     await widget.controller.noteStep('служба ответила: ' + outcome);
     // Событие state=recording приходит ВНУТРИ start(), а ответ — после него. Экран мог
@@ -718,7 +754,13 @@ class _ListenScreenState extends State<ListenScreen> {
       _noteScreenState();
     });
     _syncTicker();
+    // Экран открылся, пока служба готовила запись: ошибка могла прийти мимо событий.
+    _errorPoll = Timer.periodic(const Duration(seconds: 2), (_) => _checkNativeError());
+    WidgetsBinding.instance.addPostFrameCallback((_) => _checkNativeError());
   }
+
+  /// Отдельные часы проверки ошибок службы: не зависят от того, идёт ли запись.
+  Timer? _errorPoll;
 
   /// Отмечает в журнале, что экран ДЕЙСТВИТЕЛЬНО нарисовал.
   ///
@@ -748,14 +790,22 @@ class _ListenScreenState extends State<ListenScreen> {
     final live = widget.controller.state == RecordingState.recording ||
         widget.controller.state == RecordingState.paused;
     if (live && _ticker == null) {
+      // Живую сессию ведём с момента старта: секунды, прошедшие пока экран решал «пишу ли я»,
+      // не должны пропасть. Если запись уже шла до создания экрана — считаем от «сейчас».
+      if (session.startedAt == null) session.begin();
       _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
         if (!mounted) return;
+        // Часы — первым делом: без этого таймер на экране стоял на 00:00, хотя звук писался.
+        session.sync(recording: widget.controller.state == RecordingState.recording);
+        setState(() {});
         _refreshLocalBytes();
         _refreshAccepted();
       });
       // Первое обновление сразу: ждать секунду, чтобы увидеть «0:01», незачем.
+      session.sync(recording: widget.controller.state == RecordingState.recording);
       _refreshLocalBytes();
       _refreshAccepted();
+      if (mounted) setState(() {});
     } else if (!live) {
       _ticker?.cancel();
       _ticker = null;
@@ -816,6 +866,8 @@ class _ListenScreenState extends State<ListenScreen> {
     _changesSub?.cancel();
     widget.controller.syncListener = null;
     _catchUpTimer?.cancel();
+    _errorPoll?.cancel();
+    _pumpTimer?.cancel();
     _ticker?.cancel();
     widget.controller.dispose();
     super.dispose();
@@ -900,8 +952,23 @@ class _ListenScreenState extends State<ListenScreen> {
                       onPressed: () async {
                         if (c.state == RecordingState.paused) {
                           await c.resume();
+                          // Пауза не считается: те же часы продолжаются с вычетом её длины.
+                          final started = session.startedAt;
+                          if (started != null) {
+                            final extra = _pausedAt == null
+                                ? 0
+                                : DateTime.now().difference(_pausedAt!).inSeconds;
+                            session.resumeAt(started, _pausedBase + extra);
+                            _pausedAt = null;
+                          }
                         } else {
+                          final before = session.startedAt;
                           await c.pause();
+                          // Сколько длилась пауза — запоминаем здесь: от неё зависят часы.
+                          if (before != null) {
+                            _pausedAt = DateTime.now();
+                            _pausedBase = session.pausedSeconds;
+                          }
                         }
                         if (mounted) setState(() {});
                       },
@@ -1011,8 +1078,10 @@ class _ListenScreenState extends State<ListenScreen> {
                   padding: const EdgeInsets.only(bottom: 16),
                   child: Text(c.lastError, style: const TextStyle(color: VVTheme.warn, fontSize: 14)),
                 ),
-              // Разбор становится доступен после первой записи: до этого разбирать нечего.
-              if (session.seconds > 0 && !recording)
+              // Разбор стоит: запись уже сохранена (есть путь к файлу), а сейчас не пишется.
+              // Было «session.seconds > 0» — а часы экран не считал вовсе, поэтому кнопка
+              // не появлялась никогда, и разговор было не открыть.
+              if (c.lastSavedPath.isNotEmpty && !recording && c.state != RecordingState.paused)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 12),
                   child: OutlinedButton(
@@ -1025,14 +1094,17 @@ class _ListenScreenState extends State<ListenScreen> {
                 height: 64,
                 child: FilledButton(
                   style: FilledButton.styleFrom(backgroundColor: recording ? VVTheme.live : VVTheme.accent),
-                  // Пока идёт подготовка (согласие, предупреждение, настройки), кнопка молчит
-                  // и выглядит занятой: иначе человек жмёт повторно от растерянности,
-                  // и второй проход спорит с первым за микрофон.
+                  // Пока идёт подготовка, кнопка молчит и выглядит занятой: иначе человек жмёт
+                  // повторно от растерянности, и второй проход спорит с первым за микрофон.
+                  // Но «Готовлю…» дольше пяти секунд — признак сбоя: после него кнопка
+                  // снова живая, иначе приложение выглядит мёртвым навсегда.
                   onPressed: _busy
                       ? null
                       : recording
                       ? () async {
                           await c.stop();
+                          // Часы останавливаются на числе, которое запись действительно содержит.
+                          session.sync(recording: false);
                           if (mounted) setState(() {});
                           // Последний догон сразу после «Стоп»: иначе хвост разговора доедет
                           // только когда человек откроет разбор, а телефон к тому времени

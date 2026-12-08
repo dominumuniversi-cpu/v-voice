@@ -48,6 +48,15 @@ private const val MAX_RECORDING_MS = 12L * 60 * 60 * 1000
 /// Отдельный объект, а не поле в классе: RecordingChannel — не служба, и держать там
 /// состояние записи было бы вторым хозяином одних и тех же данных.
 object RecordingLink {
+    /// Когда последняя ошибка записи ушла экрану (монотонные миллисекунды), 0 — не было.
+    ///
+    /// Зачем: экран может быть закрыт или ещё не построен, когда служба говорит «микрофон
+    /// не создан». Событие уходило в пустоту, и человек видел «Готовлю…» без причины.
+    /// По этой отметке новый экран сам спрашивает последнюю ошибку.
+    @Volatile
+    var lastErrorAt: Long = 0L
+        internal set
+
     /// Путь к файлу записи, чей звук досылается. Пусто — записи нет.
     @Volatile
     var currentPath: String = ""
@@ -128,6 +137,9 @@ class RecordingService : Service() {
     private var worker: Thread? = null
     private var paused = false // пауза: микрофон читается, но ни файл, ни сервер не получают звук
     private var running = false
+    /// Уже записали в журнал «первый звук прочитан»: одна строка на запись, а не на кусок.
+    @Volatile
+    private var soundProven = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -156,7 +168,10 @@ class RecordingService : Service() {
             ACTION_SYNC -> return START_STICKY
         }
         CrashLog.step(this, "служба: команда старта")
+        // Уведомление показываем ДО открытия микрофона: у службы пять секунд на startForeground,
+        // и чем раньше он сделан, тем меньше шансов, что система прибьёт службу на старте.
         startForegroundWithNotification()
+        CrashLog.step(this, "служба: уведомление показано, открываю запись")
         startRecording()
         // Догон поднимаем вместе с записью: он идёт, пока служба жива, и не зависит от экрана.
         startSync()
@@ -212,11 +227,17 @@ class RecordingService : Service() {
             .addAction(Notification.Action.Builder(null, getString(R.string.stop), stopIntent()).build())
             .build()
 
+        // Какой тип службы заявлять прямо сейчас. Правило платформы: тип должен быть
+        // «честным» — микрофон, когда запись идёт, и только dataSync, когда идёт досылка
+        // остатка. Иначе Android 14+ бросает SecurityException («несоответствующий тип»),
+        // и служба падает ровно в тот момент, когда должна спасать запись.
+        val type = if (running) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        } else {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIF_ID, notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-            )
+            startForeground(NOTIF_ID, notification, type)
         } else {
             startForeground(NOTIF_ID, notification)
         }
@@ -302,7 +323,11 @@ class RecordingService : Service() {
         // не видно, на чём служба остановилась. Одна из этих строк назовёт точку точно.
         CrashLog.step(this, "запись: беру блокировку экрана")
         acquireWakeLock()
-        // Аудиофокус для записи НЕ запрашиваем. Журнал показал: AUDIOFOCUS_GAIN система
+        // Аудиофокус просим только для распознавания на телефоне (startPhoneRecognition):
+        // Android 10+ запрещает SpeechRecognizer слушать микрофон без него, и тогда
+        // «живого текста» не будет никогда. Флаг — чтобы журнал говорил правду.
+        voiceLost = false
+        // Аудиофокус для записи файла НЕ запрашиваем. Журнал показал: AUDIOFOCUS_GAIN система
         // забирает и возвращает каждые 5 секунд, и каждый возврат — звуковой сигнал телефона.
         // Диктофону фокус не нужен: он ничего не воспроизводит, а микрофон ему не требуется
         // ни у кого отбирать. Признак «звонок занял микрофон» теперь определяем по самому
@@ -328,6 +353,7 @@ class RecordingService : Service() {
 
         running = true
         isRunning = true
+        soundProven = false
         // «Стоп» в прошлой сессии уже отработал: новый старт — новый счёт поколений.
         stopTicket += 1
         // Заводя НОВУЮ запись, сразу говорим догону «прошлой вести не отдавай»: флаг живёт
@@ -383,6 +409,16 @@ class RecordingService : Service() {
             val pendingAudio = java.io.ByteArrayOutputStream()
             var spins = 0
             var readTotal = 0L
+            // Пиковый сигнал с текущего окна и сколько окон подряд микрофон отдал тишину.
+            // Нули от AudioRecord — не «тишина в комнате», а «микрофон нам не отдали»:
+            // так ведёт себя звонок и другое приложение с признаком тревоги (Android 11+),
+            // и человек должен увидеть это словами, а не выключенным индикатором.
+            var peak = 0
+            var silentChunks = 0
+            var silentWarned = false
+            // Диагностика живой пробы (debug-сборка): «звук идёт» доказывается числами.
+            var peakSinceReport = 0
+            var reportAt = System.currentTimeMillis()
             while (running) {
                 val read = record.read(buf, 0, buf.size)
                 spins += 1
@@ -392,6 +428,16 @@ class RecordingService : Service() {
                     CrashLog.step(applicationContext,
                         "поток чтения: витков " + spins + ", прочитано " + readTotal +
                             " байт, файл " + (currentFile?.length() ?: 0L) + " байт, last=" + read)
+                }
+                // Живая проба: строка «звук идёт, пик=N» — единственное доказательство, что
+                // микрофон захвачен, без чтения буфера на телефоне. Отдельно от журнала:
+                // она уходит в logcat, и её видно в отчёте о сбое.
+                if (System.currentTimeMillis() - reportAt >= 2000L) {
+                    val peakNow = peakSinceReport
+                    Log.i(TAG, "звук идёт: прочитано " + readTotal + " байт, пик за 2 с " + peakNow +
+                        (if (peakNow == 0) " — микрофон отдаёт тишину" else ""))
+                    reportAt = System.currentTimeMillis()
+                    peakSinceReport = 0
                 }
                 if (read <= 0) {
                     CrashLog.step(applicationContext, "поток чтения: read вернул " + read)
@@ -429,9 +475,42 @@ class RecordingService : Service() {
                         // совещание может идти два часа, и человек должен видеть приближение конца.
                         emitFreeSpace()
                     }
+                    // Пик окна: по нему отличаем «микрофон молчит» от «в комнате тихо».
+                    run {
+                        var p = 0
+                        var j = 0
+                        while (j + 1 < read) {
+                            val s = ((buf[j + 1].toInt() shl 8) or (buf[j].toInt() and 0xFF))
+                            val abs = if (s < 0) -s else s
+                            if (abs > p) p = abs
+                            j += 2
+                        }
+                        if (p > peak) peak = p
+                        if (p > peakSinceReport) peakSinceReport = p
+                    }
                     sinceLevel += read
                     if (sinceLevel >= LEVEL_WINDOW_BYTES) {
                         sinceLevel = 0
+                        // Окно уровня — 100 мс. Пик нужно обнулять КАЖДОЕ окно: раньше он жил
+                        // до срабатывания проверки и расти больше не мог, так что индикатор
+                        // уровня замирал, а «микрофон молчит» могло прийти на живом голосе.
+                        val windowPeak = peak
+                        peak = 0
+                        // Окно уровня — ОДИН кусок (6400 байт = 200 мс на 16 кГц), и там же
+                        // граница резки на куски для живого текста (3200 байт). Так индикатор
+                        // «есть звук / нет звука» просыпается дважды за 200 мс, и появление
+                        // голоса видно сразу — раньше это случалось раз в 400 мс.
+                        if (windowPeak < SILENCE_PEAK) {
+                            silentChunks += 1
+                            if (silentChunks >= SILENT_WINDOWS_WARN && !silentWarned) {
+                                silentWarned = true
+                                CrashLog.step(applicationContext, "запись: микрофон отдаёт тишину (микрофон занят?)")
+                                RecordingChannel.emitError("mic_silent")
+                            }
+                        } else {
+                            silentChunks = 0
+                            silentWarned = false
+                        }
                         RecordingChannel.emitLevel(rmsOf(buf, read))
                     }
                     // Живой текст: отдаём звук наружу небольшими кусками. Файл при этом пишется
@@ -440,6 +519,13 @@ class RecordingService : Service() {
                     if (pendingAudio.size() >= AUDIO_CHUNK_BYTES) {
                         RecordingChannel.emitAudio(pendingAudio.toByteArray())
                         pendingAudio.reset()
+                    }
+                    // Первый кусок звука — доказательство, что микрофон отдаёт разговор.
+                    // Пишется один раз за запись: без этого «0 с» на экране не отличить
+                    // от «микрофон не захвачен», а это самые разные поломки.
+                    if (!soundProven) {
+                        soundProven = true
+                        CrashLog.step(applicationContext, "запись: первый звук прочитан, передаю экрану")
                     }
                 }
             }
@@ -470,6 +556,9 @@ class RecordingService : Service() {
     private fun startPhoneRecognition() {
         if (recognizer != null) return // уже слушает
         if (!SpeechRecognizer.isRecognitionAvailable(this)) return
+        // Android 10+ без аудиофокуса SpeechRecognizer получает пустой звук: ERROR_NO_MATCH
+        // на каждую попытку. Просим фокус здесь, а не в записи файла — файл его не требует.
+        if (!voiceLost) requestAudioFocus()
         try {
             stopPhoneRecognition()
             recognizer = SpeechRecognizer.createSpeechRecognizer(this)
@@ -1267,6 +1356,10 @@ class RecordingService : Service() {
         // 100 мс при 16 кГц, 16 бит, моно.
         private const val AUDIO_CHUNK_BYTES = 3200
         private const val LEVEL_WINDOW_BYTES = 6400
+        /** Пик ниже этого — не шум комнаты, а нули: микрофон не отдаёт звук вовсе. */
+        private const val SILENCE_PEAK = 16
+        /** Сколько окон (по 200 мс) цифровой тишины подряд — повод сказать человеку. */
+        private const val SILENT_WINDOWS_WARN = 10
         /** ~2 с при 16 кГц моно 16 бит: как часто переписываем длину в заголовке WAV. */
         private const val HEADER_REFRESH_BYTES = 64000
         // Человеку важно знать, что микрофон отобрали: иначе он уверен, что собеседник записан.
@@ -1300,9 +1393,10 @@ class RecordingService : Service() {
         var sum = 0.0
         var i = 0
         while (i + 1 < length) {
-            val lo = buf[i].toInt() and 0xFF
-            val hi = buf[i + 1].toInt()
-            val sample = (hi shl 8) or lo
+            // Знаковое 16-битное значение собирается из двух байт через Short, а не Int:
+            // младший байт больше 0x7F давал положительное число вместо отрицательного,
+            // и уровень звука врал на громких сэмплах.
+            val sample = ((buf[i + 1].toInt() shl 8) or (buf[i].toInt() and 0xFF)).toShort().toInt()
             sum += sample.toDouble() * sample
             i += 2
         }
