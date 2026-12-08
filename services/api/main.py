@@ -427,6 +427,9 @@ class Handler(BaseHTTPRequestHandler):
         allowed = {
             'manifest.json': 'application/manifest+json',
             'sw.js': 'text/javascript; charset=utf-8',
+            # Захват звука в аудиопотоке. Без этого имени браузер не загрузит модуль, и
+            # запись уйдёт на ScriptProcessor — тот и замолкает в фоне (случай 8 декабря).
+            'recorder-worklet.js': 'text/javascript; charset=utf-8',
             'icon-192.png': 'image/png',
             'icon-512.png': 'image/png',
         }
