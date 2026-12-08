@@ -309,22 +309,29 @@ window.__vvFrames=()=>({frames:framesGot,rate:rateNow(),recordedMs:recordedMs(),
 // в фон, звуковая карта сменилась, страница съела поток), а часы на экране продолжают идти.
 // Так и получается «писал 15 минут, а файл на 5». Каждые 5 секунд сверяем часы с кадрами:
 // если звука нет дольше 3 секунд, показываем тревогу сами, а не после «Стоп».
-let wdTimer=null,wdWarned=false;
+let wdTimer=null,wdWarned=false,healCount=0,audioT=0,healTimer=null;
 function stopWatchdog(){if(wdTimer){clearInterval(wdTimer);wdTimer=null}wdWarned=false}
+// Проверка «звук идёт?» — зовётся ИЗ обработчика сообщений графа (watchLive) и дублём из
+// setInterval. Приёмка 08.12 показала: таймер браузер замораживает у фоновой вкладки, и сторож
+// на одном setInterval молчал все 5 минут, пока звук стоял. Живёт на сообщениях — слепоты нет.
+function watchLive(){
+  if(!rec||paused||stopping)return;
+  const gap=wallMs()-recordedMs();
+  if(gap>3000&&!wdWarned){
+    wdWarned=true;
+    healCount++;
+    say('Звук не идёт: браузер перестал отдавать микрофон ('+fmt(recordedMs())+' из '+fmt(wallMs())+'). '
+      +'Не закрывайте страницу — сейчас переспрошу микрофон и продолжу эту же запись.',true);
+    // Не ждём, пока человек нажмёт «Стоп»: поднимаем микрофон сами в ту же запись.
+    watchdogHeal();
+  }
+  if(gap<=1000&&wdWarned){wdWarned=false;say('Слушаю. Звук вернулся.');liveShown=''}
+}
 function startWatchdog(){
   stopWatchdog();
-  wdTimer=setInterval(()=>{
-    if(!rec||paused)return;
-    const gap=wallMs()-recordedMs();
-    if(gap>3000&&!wdWarned){
-      wdWarned=true;
-      say('Звук не идёт: браузер перестал отдавать микрофон ('+fmt(recordedMs())+' из '+fmt(wallMs())+'). '
-        +'Не закрывайте страницу — сейчас переспрошу микрофон и продолжу эту же запись.',true);
-      // Не ждём, пока человек нажмёт «Стоп»: поднимаем микрофон сами в ту же запись.
-      watchdogHeal();
-    }
-    if(gap<=1000&&wdWarned){wdWarned=false;say('Слушаю. Звук вернулся.');liveShown=''}
-  },5000);
+  // Дубль на таймере: нужен, только когда сообщений графа НЕТ ВОВСЕ (граф встал целиком) —
+  // в фоне таймер тоже заморожен, но когда вкладку показывают, он дотикает и догонит.
+  wdTimer=setInterval(watchLive,5000);
 }
 // Почему браузер молчит про микрофон — по-русски и с тем адресом, который открыт сейчас.
 function micWhy(){
@@ -510,7 +517,12 @@ function queueLive(chunk, offset){
     liveQueueBytes+=bytes.length;
     // offset — место куска в записи человека. Сервер кладёт звук по нему: потерянный кусок
     // оставляет честную дыру в нужном месте, а не сдвигает все следующие на свою длину.
-    const body=JSON.stringify({pcm_base64:btoa(bin),rate:rateNow(),chunk_id:chunkId,offset:(offset==null?undefined:Math.max(0,offset|0))});
+    // Телеметрия с каждым куском: сервер пишет строку раз в минуту. Приёмка 08.12: без неё
+    // «запись короче разговора» разбиралось угадыванием — теперь причина видна в журнале.
+    const body=JSON.stringify({pcm_base64:btoa(bin),rate:rateNow(),chunk_id:chunkId,offset:(offset==null?undefined:Math.max(0,offset|0)),
+      stats:{rec:Math.round(recordedMs()),wall:Math.round(wallMs()),q:liveQueueBytes,drops:liveDropped,
+             heals:healCount,vis:document.visibilityState||'',ctx:(rec&&rec.ctx&&rec.ctx.state)||'',
+             track:(media&&media.getAudioTracks()[0]&&media.getAudioTracks()[0].readyState)||''}});
     // Куски одного звука зовутся одним именем и при повторе: сервер второй раз его не запишет.
     const sendOnce=async(attempt)=>{
       try{
@@ -530,6 +542,11 @@ function queueLive(chunk, offset){
         else if(lockRec){lockRec.streamBytes+=bytes.length}
         liveQueueBytes=Math.max(0,liveQueueBytes-bytes.length);
         const d=await r.json();
+        // Сервер сравнил записанное со стеночным: отстаём > 30 с — экран погашен и звук не идёт.
+        // Говорим один раз, пока отставание не исчезнет: человек должен включить экран сам.
+        if(d.audio_lag&&!window.__vvLagSaid){window.__vvLagSaid=true;
+          say('Экран погашен — звук не идёт, запись теряется. Включите экран, не закрывая страницу.',true)}
+        if(!d.audio_lag)window.__vvLagSaid=false;
         const t=d.text||'';
 // Живой текст не затираем пустым ответом. Приёмка показала: на технике с автоматической
 // громкостью (телефоны, гарнитуры) блоки проседают, и сервер отвечает пустым текстом — а
@@ -756,6 +773,11 @@ async function attachCapture(ctx,src,onBlock,rate){
         processorOptions:{frameSize:4096}});
       node.port.onmessage=(e)=>{
         const m=e.data||{};
+        // Сторож тикает ЗДЕСЬ, на каждом сообщении графа: таймеры браузер замораживает у
+        // фоновой вкладки, а сообщения аудиопотока идут, пока жив граф. Это единственное
+        // место, где «звук не идёт» видно сразу — приёмка 08.12: 5 минут стены, 100 с звука.
+        audioT=(typeof m.t==='number')?m.t:audioT;
+        watchLive();
         // Пустой вход — микрофон молчит при живом аудиопотоке: сторож сам поднимет микрофон.
         if(m.empty)return;
         if(m.pcm)onBlock(m.pcm);
@@ -817,20 +839,34 @@ function onAudioBlock(raw, resample, rate){
 // Микрофон снова пошёл: новый поток, новый контекст, та же запись и та же сессия.
 // Возвращает true, если звук вернулся.
 async function restoreCapture(){
-  if(!rec||paused||stopping||micRetries>=3)return false;
+  // Предела попыток НЕТ: сдача после трёх оставляла запись молча укороченной (приёмка 08.12 —
+  // 5 минут стены, 100 с звука). Повторяем с паузой 2→4→…→30 с, пока запись не снята.
+  if(!rec||paused||stopping||healTimer)return false;
   const gen=recGen;
   micRetries++;
-  say('Микрофон замолчал — переключаю его заново и продолжаю эту же запись ('+micRetries+' из 3).',true);
+  const pauseMs=Math.min(30000,2000*Math.pow(2,micRetries-1));
+  say('Микрофон замолчал — переключаю его заново и продолжаю эту же запись (попытка '+micRetries+').',true);
   try{if(rec.node)rec.node.disconnect();if(rec.src)rec.src.disconnect()}catch(e){}
   try{if(rec.ctx&&rec.ctx.close)await rec.ctx.close()}catch(e){}
   if(media){try{media.getTracks().forEach(t=>t.stop())}catch(e){}}
+  let denied=false;
   try{
     // Новый поток с микрофона и новый контекст: старый мог умереть вместе со звуковой картой.
     media=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
   }catch(e){
-    micRetries=0;
-    say('Микрофон не вернулся: '+(e&&e.name==='NotAllowedError'?'доступ запрещён в браузере. ':'')
-      +'Запись остановлена, копия на устройстве цела.',true);
+    // Право отозвано — повторять бессмысленно, говорим как есть: копия цела.
+    if(e&&e.name==='NotAllowedError')denied=true;
+    else{
+      // Иная ошибка (нет карты, занято): ждём и пробуем снова — таймер в фоне заморожен,
+      // но как только вкладку покажут, попытка дотикает; звука из живого графа это тоже пнёт.
+      wdWarned=false;
+      healTimer=setTimeout(()=>{healTimer=null;if(rec&&!paused&&!stopping)watchLive()},pauseMs);
+      say('Микрофон не вернулся ('+micRetries+'-я попытка). Жду '+Math.round(pauseMs/1000)+' с и пробую снова — не закрывайте страницу.',true);
+      return false;
+    }
+  }
+  if(denied){
+    say('Микрофон не вернулся: доступ запрещён в браузере. Запись остановлена, копия на устройстве цела.',true);
     return false;
   }
   const ctx=new AudioContext({latencyHint:'playback'});
@@ -858,6 +894,7 @@ async function restoreCapture(){
   const startedAt=Date.now()-recordedMs();
   liveT0=liveT0?Math.max(liveT0,startedAt):startedAt;livePausedMs=0;pausedAt=0;
   micRetries=0;micMuteSeen=false;wdWarned=false;
+  if(healTimer){clearTimeout(healTimer);healTimer=null}
   say('Слушаю. Запись продолжается.');
   return true;
 }

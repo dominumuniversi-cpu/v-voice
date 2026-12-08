@@ -282,6 +282,34 @@ def test_restore_respects_stop() -> None:
         _fail('захват, созданный после «Стоп», не выбрасывается — запись оживёт')
 
 
+def test_watchdog_lives_on_graph_messages() -> None:
+    """Сторож тикает на сообщениях графа: таймеры браузер замораживает у фоновой вкладки.
+
+    Приёмка 08.12: 5 минут разговора, 100 секунд звука — сторож на одном setInterval молчал
+    в фоне все 5 минут. Теперь проверка зовётся из обработчика сообщений захвата.
+    """
+    page = _page()
+    handler = page[page.index('node.port.onmessage='):]
+    handler = handler[:handler.index('if(!ctx.__vvSink)')]
+    if 'watchLive();' not in handler:
+        _fail('сторож не тикает на сообщениях графа — в фоне он слеп')
+    if 'micRetries>=3' in page:
+        _fail('лечение микрофона сдаётся после 3 попыток — запись укорачивается молча')
+    if 'healTimer=setTimeout' not in page:
+        _fail('нет повторных попыток лечения с паузой')
+    if 'stats:{rec:Math.round(recordedMs())' not in page:
+        _fail('куски потока не несут телеметрию — причина короткой записи не видна в журнале')
+
+
+def test_audio_lag_shows_screen_hint() -> None:
+    """Отставание записанного от стеночного — «включите экран», а не молчаливая потеря."""
+    page = _page()
+    if 'audio_lag' not in page:
+        _fail('страница не реагирует на флаг audio_lag от сервера')
+    if 'Включите экран' not in page:
+        _fail('нет подсказки включить экран')
+
+
 def test_scripts_parse() -> None:
     """Встроенные скрипты страницы — валидный JavaScript по правилам движка."""
     page = _page()

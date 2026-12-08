@@ -788,6 +788,32 @@ def handle(method: str, path: str, raw_body: str = "", *, sender: Any = None,
                     body = dict(body, items=digest.items, summary=digest.summary)
         except Exception as exc:  # разбор не должен ронять живой текст
             _log_stream('разбор по ходу не удался ' + param + ': ' + str(exc))
+        # Телеметрия клиента (страница присылает stats с каждым куском): строка раз в минуту.
+        # Приёмка 08.12: запись вышла вдвое короче разговора, и без этой строки причину искали
+        # угадыванием. Пишем «записано из стеночного, лечений, очередь» — путь проблемы виден.
+        lag = False
+        try:
+            st = payload.get('stats')
+            if isinstance(st, dict):
+                rec_s = float(st.get('rec') or 0) / 1000.0
+                wall_s = float(st.get('wall') or 0) / 1000.0
+                lag = wall_s - rec_s > 30.0
+                state = live_sessions.peek(param)
+                last = getattr(state, 'tele_at', 0) if state is not None else 0
+                import time as _time
+                now = _time.time()
+                if state is not None and now - float(last or 0) >= 60.0:
+                    state.tele_at = now
+                    _log_stream('телеметрия ' + param + ': записано ' + str(int(rec_s))
+                                + ' с из стеночных ' + str(int(wall_s)) + ' с, лечений '
+                                + str(int(st.get('heals') or 0)) + ', очередь '
+                                + str(int(st.get('q') or 0)) + ' байт, vis='
+                                + str(st.get('vis') or '?') + ', ctx=' + str(st.get('ctx') or '?')
+                                + ', track=' + str(st.get('track') or '?'))
+        except Exception:  # телеметрия не должна ронять приём звука
+            pass
+        if lag:
+            body = dict(body, audio_lag=True)
         return Response(code, body)
 
     if method.upper() == "DELETE" and template == "/api/v1/sessions/{session_id}":
