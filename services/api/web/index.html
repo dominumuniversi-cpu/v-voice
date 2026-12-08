@@ -641,14 +641,28 @@ async function start(){
   // захвата больше не нужен вовсе.
   let afterStop=false;
   const node=await attachCapture(ctx,src,(raw)=>{if(afterStop||stopping)return;onAudioBlock(raw,resample,rate)},rate);
+  // Пока поднимался захват, могли нажать «Стоп» (rec уже снят): выбрасываем захват целиком,
+  // иначе после stop() здесь поднимался бы новый — запись оживала сама.
+  if(stopping||rec){
+    try{node.disconnect()}catch(e){}
+    try{src.disconnect()}catch(e){}
+    try{if(ctx.close)await ctx.close()}catch(e){}
+    try{if(media){media.getTracks().forEach(t=>t.stop())}}catch(e){}
+    media=null;
+    if(!rec)say('Запись не началась: «Стоп» нажали, пока поднимался микрофон.',true);
+    return;
+  }
+  // Запись живёт с этого места: до него обработчикам нечего обнулять, и обращение к rec
+  // здесь падало на null — «Слушаю» нажато, а записи нет.
+  rec={ctx,node,src,recorder,rate};
   rec.afterStop=()=>{afterStop=true};
   const firstTrack=media.getAudioTracks&&media.getAudioTracks()[0]?media.getAudioTracks()[0]:media.getTracks()[0];
   watchTrack(firstTrack);
   // С этого места ведём шкалу записи заново: каждый кусок уходит с offset и сервер кладёт
   // его по месту в этой записи, а не «в конец того, что дошло».
   sentSamples=0;
-  // Новая запись: «Стоп» снова разрешён, и его состояние не осталось с прошлой.
-  stopping=false;
+  // «stopping» здесь НЕ трогаем: если «Стоп» нажали во время старта, его признак должен
+  // дожить до конца stop() — сброс посреди старта оживлял остановленную запись.
   setDot('live');$('#start').disabled=true;$('#pause').disabled=false;$('#stop').disabled=false;
   // Живой режим: сначала спрашиваем сервер, примет ли он звук, и только потом открываем сессию.
   // Порядок важен: 5 декабря поток открылся, звук пошёл, а сервер его не принимал — человек
