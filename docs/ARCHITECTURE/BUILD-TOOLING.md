@@ -17,6 +17,7 @@
 |---|---|---|
 | `vvoice-pub-cache` | `/root/.pub-cache` | пакеты Dart; `--rm` без тома их уничтожает, вторая сборка падает на «Error when reading …pub-cache» |
 | `vvoice-android-sdk` | `/opt/android-sdk` | Flutter сам доустанавливает platform 35 — в контейнере она исчезает вместе с ним |
+| `vvoice-gradle-cache` | `/root/.gradle` | Gradle-дистрибутив и зависимости; без тома каждая сборка качает их заново и может встать на сетевом обрыве (14.12.2026: сборка замерла на 594 артефактах, CPU около нуля) |
 
 ## Как собрать APK
 
@@ -25,6 +26,7 @@ docker run --rm --name vvoice-build-vvoice ^
   -v "E:/!Develop/Vernadsky/VoiceTranscribator:/project" ^
   -v vvoice-pub-cache:/root/.pub-cache ^
   -v vvoice-android-sdk:/opt/android-sdk ^
+  -v vvoice-gradle-cache:/root/.gradle ^
   -w /project/apps/mobile vvoice-toolchain:flutter-android ^
   flutter build apk --release
 ```
