@@ -1687,6 +1687,16 @@ function renderModeResult(mode,d){
     sec.appendChild(p);
   }
 }
+function renderModeError(mode,msg){
+  const box=el('modesBox');show(box);
+  let sec=document.getElementById('modeSec-'+mode);
+  if(!sec){sec=document.createElement('div');sec.id='modeSec-'+mode;sec.style.cssText='margin:0 0 14px';box.appendChild(sec)}
+  sec.innerHTML='';
+  const h=document.createElement('h3');h.style.margin='0 0 6px';h.style.fontSize='15px';
+  h.textContent={summary:'Краткое содержание',tasks:'Задачи',decisions:'Решения и вопросы',lecture:'Лекция'}[mode]||mode;
+  const p=document.createElement('p');p.className='text warn';p.style.margin='0';p.textContent=msg;
+  sec.appendChild(h);sec.appendChild(p);
+}
 function showLectureLink(id){const a=el('lectureDownload');a.style.display='inline-flex';a.href=server()+'/api/v1/sessions/'+id+'/lecture?token='+encodeURIComponent(token())}
 async function runMode(mode){
   const id=shown;if(!id){convsMsg('Запись не выбрана: откройте её в журнале и нажмите кнопку разбора.',true);return}
@@ -1695,11 +1705,11 @@ async function runMode(mode){
   try{
     const r=await fetch(server()+'/api/v1/sessions/'+id+'/analyze',{method:'POST',headers:headers(),body:JSON.stringify({mode})});
     const d=await r.json();
-    if(!r.ok){note('Не получилось: '+(d.message||d.error||('код '+r.status))+(d.detail?' Причина: '+String(d.detail).replace(/[.\s]+$/,'')+'.':''),true);return}
+    if(!r.ok){renderModeError(mode,'Не получилось: '+(d.message||d.error||('код '+r.status))+(d.detail?' Причина: '+String(d.detail).replace(/[.\s]+$/,'')+'.':''));return}
     renderModeResult(mode,d);
     if(mode==='lecture')showLectureLink(id);
     convsMsg(d.cached?'Разбор уже был готов — показываю сохранённый.':'Разбор готов.',false);
-  }catch(e){note('Связь прервалась при разборе: '+e.message,true)}
+  }catch(e){renderModeError(mode,'Связь прервалась при разборе: '+e.message)}
   finally{btn.disabled=false;btn.textContent=old}
 }
 // --- Установка на телефон (PWA) ----------------------------------------------------------
