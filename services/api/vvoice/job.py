@@ -305,18 +305,116 @@ def analyze(
     call_llm: Callable[[str, str], dict],
     gate: Any = None,
     members_only: bool = False,
+    mode: str | None = None,
 ) -> JobResult:
-    """Полный разбор записи: запись -> конвейер -> сохранённый разбор."""
+    """Разбор записи: mode=None — старый полный проход, иначе один режим из modes.MODES."""
     # Любой неожиданный сбой разбора — это ответ 502 с причиной, а не оборванное соединение.
     # Без этой сетки исключение вылетало из обработчика, и человек получал от прокси пустую
     # страницу Bad Gateway вместо слов и сохранённой записи.
     try:
         return _analyze(session_id, store=store, digests=digests, provider_factory=provider_factory,
-                        call_llm=call_llm, gate=gate, members_only=members_only)
+                        call_llm=call_llm, gate=gate, members_only=members_only, mode=mode)
     except Exception as exc:  # noqa: BLE001 — разбор не должен ронять соединение
         return JobResult(502, dict({"error": "digest_failed", "kind": "internal",
                                     "detail": scrub(str(exc) or type(exc).__name__)[:300]},
                                    **explain_digest_failure(exc)))
+
+
+def _transcript_from_cached(cached: dict) -> "Transcript | None":
+    """Transcript из сохранённого разбора: другой режим не должен платить за ASR второй раз."""
+    from .assemble import Transcript, Utterance
+
+    utts = cached.get("utterances") or []
+    rebuilt = []
+    for u in utts:
+        if not isinstance(u, dict):
+            continue
+        try:
+            rebuilt.append(Utterance(speaker=str(u.get("speaker") or ""),
+                                     start_s=float(u.get("start_s") or 0.0),
+                                     end_s=float(u.get("end_s") or 0.0),
+                                     text=str(u.get("text") or "")))
+        except (TypeError, ValueError):
+            continue
+    return Transcript(utterances=rebuilt) if rebuilt else None
+
+
+def _analyze_mode(
+    mode: str,
+    session_id: str,
+    stored: Any,
+    stamp: dict,
+    digests: DigestStore,
+    provider_factory: Callable[[Path], Any],
+    call_llm: Callable[[str, str], dict],
+    members_only: bool,
+) -> JobResult:
+    """Один режим разбора: ASR — один раз на запись, LLM — один раз на кнопку."""
+    from .modes import MODES, run_mode
+
+    if mode not in MODES:
+        return JobResult(400, {"error": "bad_mode",
+                                "message": "Такого режима разбора нет: " + mode})
+    cached = digests.load(session_id)
+    transcript = None
+    if cached is not None and _same_audio(cached, stamp):
+        transcript = _transcript_from_cached(cached)
+    if transcript is None or not transcript.utterances:
+        try:
+            provider = provider_factory(stored.path)
+        except Exception as exc:
+            return JobResult(502, dict({"error": "asr_failed", "kind": "asr",
+                                        "detail": scrub(str(exc))[:300]},
+                                       **explain_digest_failure(exc)))
+        from .assemble import assemble
+        from .pipeline import AsrFailure
+        from .providers.wav_slices import transcribe_in_parts
+
+        try:
+            segments = list(getattr(provider, "segments", None) or [])
+            if not segments:
+                segments = list(transcribe_in_parts(provider, stored.path))
+            transcript = assemble(segments)
+        except AsrFailure as exc:
+            return JobResult(502, dict({"error": "asr_failed", "kind": "asr",
+                                        "message": "Не удалось распознать речь: сервис распознавания "
+                                                   "не ответил или отказал.",
+                                        "detail": scrub(str(exc))[:300]}))
+        except Exception as exc:
+            return JobResult(502, dict({"error": "digest_failed"}, **explain_digest_failure(exc)))
+    cached_modes = (cached or {}).get("modes") or {}
+    if mode in cached_modes:
+        return JobResult(200, plain_markup(dict(cached_modes[mode], mode=mode, cached=True,
+                                                 message="Этот разбор уже готов: показываю сохранённый.")))
+    try:
+        result = run_mode(mode, transcript, call_llm, members_only=members_only)
+    except Exception as exc:
+        return JobResult(502, dict({"error": "digest_failed"}, **explain_digest_failure(exc)))
+    if mode == "lecture":
+        from .docx_export import lecture_to_docx
+        from .records import records_dir
+
+        try:
+            path = lecture_to_docx(str(result.get("lecture") or ""),
+                                   records_dir() / (session_id + ".docx"))
+            result["lecture_file"] = path.name
+        except Exception as exc:
+            return JobResult(502, dict({"error": "lecture_failed",
+                                        "message": "Не удалось собрать документ Word.",
+                                        "detail": scrub(str(exc))[:200]}))
+    saved = dict(cached) if cached is not None else {}
+    if stamp:
+        saved["audio"] = stamp
+    if transcript.utterances and not saved.get("utterances"):
+        # Расшифровка сохраняется рядом: следующие кнопки прочитают её без повторного ASR.
+        saved["utterances"] = [{"speaker": u.speaker, "start_s": u.start_s, "end_s": u.end_s,
+                                "text": u.text} for u in transcript.utterances]
+        saved["transcript"] = transcript.text
+    modes = dict(saved.get("modes") or {})
+    modes[mode] = {key: value for key, value in result.items() if key != "mode"}
+    saved["modes"] = modes
+    digests.save(session_id, saved)
+    return JobResult(200, plain_markup(dict(result, cached=False)))
 
 
 def _analyze(
@@ -328,6 +426,7 @@ def _analyze(
     call_llm: Callable[[str, str], dict],
     gate: Any = None,
     members_only: bool = False,
+    mode: str | None = None,
 ) -> JobResult:
     """Тело разбора. Звать только через analyze: здесь может упасть что угодно."""
     if digests is None:
@@ -343,6 +442,12 @@ def _analyze(
         return JobResult(404, {"error": "session_not_found",
                                 "message": "Записи с таким идентификатором нет."})
     _stamp = _audio_fingerprint(stored)
+    # Режимная кнопка: здесь полный проход не нужен — человек просил одно, а не всё сразу.
+    # Ветка стоит ДО проверки полного кэша: иначе готовый разбор целиком отвечал бы и на «задачи»,
+    # и на «лекцию», и человек никогда не увидел бы результат своей кнопки.
+    if mode is not None:
+        return _analyze_mode(mode, session_id, stored, _stamp, digests,
+                             provider_factory, call_llm, members_only)
     _cached = digests.load(session_id)
     if _cached is not None and _same_audio(_cached, _stamp):
         # Запись та же, разбор готов: ждать и платить нечего.

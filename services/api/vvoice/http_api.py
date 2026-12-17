@@ -79,6 +79,8 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "/api/v1/settings": ("GET", "POST"),
     # Настройка моделей из браузера. Отдельная ручка, потому что меняет работающий сервер.
 
+    # Готовая лекция: документ Word, собранный по кнопке «Создать лекцию».
+    "/api/v1/sessions/{session_id}/lecture": ("GET",),
     # Список подключений: добавить провайдера, выбрать активного, удалить.
     "/api/v1/connections": ("GET", "POST"),
     "/api/v1/connections/{conn_id}": ("PATCH", "DELETE"),
@@ -128,6 +130,7 @@ _TEMPLATED: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"^/api/v1/sessions/([A-Za-z0-9_-]{1,64})/export$"), "/api/v1/sessions/{session_id}/export"),
     # Без этой строки скачивание расшифровки (TXT/SRT/JSON) отвечало 404 на любой запрос.
     (re.compile(r"^/api/v1/sessions/([A-Za-z0-9_-]{1,64})/transcript$"), "/api/v1/sessions/{session_id}/transcript"),
+    (re.compile(r"^/api/v1/sessions/([A-Za-z0-9_-]{1,64})/lecture$"), "/api/v1/sessions/{session_id}/lecture"),
     (re.compile(r"^/api/v1/sessions/([A-Za-z0-9_-]{1,64})/audio$"), "/api/v1/sessions/{session_id}/audio"),
     (re.compile(r"^/api/v1/sessions/([A-Za-z0-9_-]{1,64})$"), "/api/v1/sessions/{session_id}"),
     # Подключения: одна запись по имени. Без этих строк «Удалить» и «Включить» отвечали бы 404.
@@ -409,7 +412,8 @@ def handle(method: str, path: str, raw_body: str = "", *, sender: Any = None,
            connections_file: Any = None,
            asr_env: str = '',
            llm_env: str = '',
-           streams: Any = None) -> Response:
+           streams: Any = None,
+           headers: Any = None) -> Response:
     """Единственная точка входа: метод, путь, тело. Никаких глобальных состояний."""
     # Ветки ниже сравнивают path с шаблоном целиком: со строкой запроса (/health?x=1) ни одно
     # сравнение не совпадало, и функция возвращала None — соединение рвалось без ответа, а nginx
@@ -425,6 +429,11 @@ def handle(method: str, path: str, raw_body: str = "", *, sender: Any = None,
 
     # Пускаем только своих. Пустой список токенов — сервер открыт (как было), и это осознанный
     # режим разработки: он не должен тихо превращаться в «открыто» на боевом сервере.
+    # Заголовок Authorization из запроса: тесты и прямые вызовы шлют токен в заголовке,
+    # не в аргументе. Значение из аргумента приоритетнее — так делает основной сервер.
+    if not auth_token and isinstance(headers, dict):
+        raw = headers.get("Authorization") or headers.get("authorization") or ""
+        auth_token = str(raw).removeprefix("Bearer ").strip() or None
     if device_tokens and not _authorized(auth_token, device_tokens):
         # Человек чаще всего путает две вещи: токен устройства (пускает в сервис) и ключ модели
         # (платит провайдеру). Пишем это прямо, иначе он ищет ошибку не там, где она есть.
@@ -463,6 +472,17 @@ def handle(method: str, path: str, raw_body: str = "", *, sender: Any = None,
             found = digests.load(param) if digests is not None else None
             code, body, headers = transcript_file(found, fmt, param)
             return Response(code, body, headers)
+        if template == "/api/v1/sessions/{session_id}/lecture":
+            # Документ лежит рядом с записью: собрать заново — это деньги и время модели.
+            from .records import records_dir as _records
+
+            target = _records() / (param + ".docx")
+            if not target.is_file():
+                return Response(404, {"error": "lecture_not_found",
+                                      "message": "Лекция по этой записи ещё не собрана."})
+            return Response(200, target.read_bytes(),
+                            {"Content-Type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                             "Content-Disposition": 'attachment; filename="lecture-' + param + '.docx"'})
         if template == "/api/v1/sessions/{session_id}/digest":
             # Путь есть. Данных может не быть — тогда говорим именно это, а не «нет такого пути».
             found = digests.load(param) if digests is not None else None
@@ -667,6 +687,16 @@ def handle(method: str, path: str, raw_body: str = "", *, sender: Any = None,
         return Response(200, body)
 
     if template == "/api/v1/sessions/{session_id}/analyze":
+        # Режим кнопки: краткое содержание, задачи, решения, лекция. Один режим — один проход LLM.
+        _mode = str((payload or {}).get("mode") or "").strip().lower()
+        if _mode:
+            if recognizer is None or call_llm is None:
+                return Response(503, {"error": "pipeline_unavailable",
+                                      "message": "Сервер не настроен запускать разбор."})
+            outcome = analyze(param, store=store, digests=digests,
+                              provider_factory=recognizer, call_llm=call_llm, gate=gate,
+                              members_only=payload.get('members_only') is True, mode=_mode)
+            return Response(outcome.status, _with_cost(outcome.body, asr_price_per_hour, budget_per_meeting))
         # Готовый разбор отдаём ДО проверки модели: он уже посчитан, ждать и платить нечего.
         # Раньше при выпавшей модели готовый разбор был недоступен — человек оставался ни с чем.
         _ready = digests.load(param) if digests is not None else None

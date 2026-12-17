@@ -134,7 +134,14 @@ def push_chunk(
                      "message": "Предыдущий кусок ещё распознаётся. Попробуйте через секунду."}
     try:
         state = sessions.state_for(session_id)
-        provider = sessions.provider_for(session_id, provider_factory)
+        try:
+            provider = sessions.provider_for(session_id, provider_factory)
+        except Exception as exc:
+            # Сборка провайдера упала (нет ключа, нет связи): разбор не состоялся, но разговор
+            # уже шёл — живой текст и запись остаются на месте, человек видит 502 с причиной.
+            return 502, {"error": "live_provider_failed",
+                         "message": "Не удалось запустить распознавание: " + str(exc)[:200],
+                         "text": state.live.display_text()}
         # Кусок звука сначала ложится в файл записи, и только потом его читает распознавание:
         # свой Whisper берёт звук с диска, а не сто миллисекунд из запроса.
         _put_any(store, streams, session_id, pcm, rate, chunk_id, offset)

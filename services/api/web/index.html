@@ -134,6 +134,14 @@ html,body,#digest,#playBox,#transcriptBox,#convs{overflow-anchor:none;-ms-overfl
   <button id="digestClose" class="ghost small">Закрыть</button>
   <button id="digestDelete" class="danger small">Удалить запись</button>
 </div>
+<div class="row" style="margin-top:8px" id="modeTools">
+  <button id="mode-summary" class="ghost small modeBtn">Краткое содержание</button>
+  <button id="mode-tasks" class="ghost small modeBtn">Разобрать на задачи</button>
+  <button id="mode-decisions" class="ghost small modeBtn">Решения и вопросы</button>
+  <button id="mode-lecture" class="ghost small modeBtn">Создать лекцию</button>
+  <a id="lectureDownload" class="ghost small" href="#" download style="display:none;padding:6px 10px;border:1px solid var(--line);border-radius:8px;text-decoration:none;color:var(--ink);font-size:12px;min-height:32px;display:none;align-items:center">Скачать лекцию (Word)</a>
+</div>
+<div id="modesBox" style="display:none;margin-top:10px"></div>
 <p class="muted" id="digestWhen" style="margin:6px 0 10px"></p>
 <div class="text warn" id="digestNote" style="display:none;margin:0 0 12px"></div>
 <div id="playBox" style="display:none;margin-bottom:12px">
@@ -1590,6 +1598,7 @@ el('setupToggle').onclick=()=>{const s=el('setup');const open=s.hidden;s.hidden=
 el('digestRun').onclick=()=>{const id=el('digestRun').dataset.sid;
   if(!id){note('Эта запись не выбрана: откройте её в журнале и нажмите «Расшифровать».',true);return}
   holdScroll(()=>analyzeConv(id))};
+['summary','tasks','decisions','lecture'].forEach(m=>{const b=el('mode-'+m);if(b)b.onclick=()=>holdScroll(()=>runMode(m))});
 }
 async function analyze(){
   if(!sessionId)return;
@@ -1635,6 +1644,63 @@ function render(d){
   // показать человеку фигурные скобки вместо вопроса.
   const q=$('#questions');q.innerHTML='';(d.open_questions||[]).forEach(x=>{const text=clean(x&&typeof x==='object'?(x.text||x.title||''):x);if(!text)return;const li=document.createElement('li');li.textContent=text;q.appendChild(li)});
   if(!q.children.length){q.innerHTML='<li class="muted">Разбор не нашёл открытых вопросов.</li>'}
+  const modes=d.modes||{};
+  const modeNames=Object.keys(modes);
+  modeNames.forEach(m=>renderModeResult(m,modes[m]||{}));
+  if(modes.lecture&&shown)showLectureLink(shown);
+  if(!modeNames.length){el('modesBox').style.display='none';el('modesBox').innerHTML='';el('lectureDownload').style.display='none'}
+}
+
+// --- Разбор по кнопкам: один режим — один проход модели, кэш на каждую кнопку свой ---
+function renderModeResult(mode,d){
+  const box=el('modesBox');show(box);
+  let sec=document.getElementById('modeSec-'+mode);
+  if(!sec){sec=document.createElement('div');sec.id='modeSec-'+mode;sec.style.cssText='margin:0 0 14px';box.appendChild(sec)}
+  sec.innerHTML='';
+  const h=document.createElement('h3');h.style.margin='0 0 6px';h.style.fontSize='15px';
+  h.textContent={summary:'Краткое содержание',tasks:'Задачи',decisions:'Решения и вопросы',lecture:'Лекция'}[mode]||mode;
+  sec.appendChild(h);
+  if(mode==='summary'){
+    const ul=document.createElement('ul');(d.summary||[]).forEach(s=>{const t=clean(s);if(!t)return;const li=document.createElement('li');li.textContent=t;ul.appendChild(li)});
+    if(!(d.summary||[]).length)ul.innerHTML='<li class="muted">Содержание не собралось.</li>';
+    sec.appendChild(ul);
+  }else if(mode==='tasks'){
+    const wrap=document.createElement('div');
+    (d.items||[]).forEach(it=>{const div=document.createElement('div');div.className='item';
+      const kindName={task:'задача',meeting:'встреча',reminder:'напоминание'}[it.kind]||'пункт';
+      const k=document.createElement('div');k.className='kind';k.textContent=kindName+(it.due_at?' · '+it.due_at:'')+(it.owner?' · '+it.owner:'');
+      const t=document.createElement('div');t.textContent=clean(it.title);div.appendChild(k);div.appendChild(t);
+      if(it.evidence&&it.evidence.quote){const q=document.createElement('div');q.className='quote';q.textContent='«'+clean(it.evidence.quote)+'»';div.appendChild(q)}
+      wrap.appendChild(div)});
+    if(!(d.items||[]).length)wrap.innerHTML='<p class="muted">Задач с подтверждённой цитатой в разговоре нет.</p>';
+    sec.appendChild(wrap);
+  }else if(mode==='decisions'){
+    const dl=document.createElement('ul');(d.decisions||[]).forEach(s=>{const t=clean(s);if(!t)return;const li=document.createElement('li');li.textContent=t;dl.appendChild(li)});
+    if(!(d.decisions||[]).length)dl.innerHTML='<li class="muted">Решений не нашлось.</li>';
+    sec.appendChild(dl);
+    const ql=document.createElement('ul');(d.open_questions||[]).forEach(s=>{const t=clean(s);if(!t)return;const li=document.createElement('li');li.textContent=t;ql.appendChild(li)});
+    if(!(d.open_questions||[]).length)ql.innerHTML='<li class="muted">Открытых вопросов нет.</li>';
+    sec.appendChild(ql);
+  }else if(mode==='lecture'){
+    const p=document.createElement('p');p.className='muted';p.style.margin='0';
+    p.textContent='Лекция собрана в документ Word — кнопка «Скачать лекцию» выше.';
+    sec.appendChild(p);
+  }
+}
+function showLectureLink(id){const a=el('lectureDownload');a.style.display='inline-flex';a.href=server()+'/api/v1/sessions/'+id+'/lecture?token='+encodeURIComponent(token())}
+async function runMode(mode){
+  const id=shown;if(!id){convsMsg('Запись не выбрана: откройте её в журнале и нажмите кнопку разбора.',true);return}
+  const btn=el('mode-'+mode);const old=btn.textContent;btn.disabled=true;btn.textContent='Считаю…';
+  note('Считаю: '+old.toLowerCase()+'. Это отдельный проход модели — недолго, но не мгновенно.',false);
+  try{
+    const r=await fetch(server()+'/api/v1/sessions/'+id+'/analyze',{method:'POST',headers:headers(),body:JSON.stringify({mode})});
+    const d=await r.json();
+    if(!r.ok){note('Не получилось: '+(d.message||d.error||('код '+r.status))+(d.detail?' Причина: '+String(d.detail).replace(/[.\s]+$/,'')+'.':''),true);return}
+    renderModeResult(mode,d);
+    if(mode==='lecture')showLectureLink(id);
+    convsMsg(d.cached?'Разбор уже был готов — показываю сохранённый.':'Разбор готов.',false);
+  }catch(e){note('Связь прервалась при разборе: '+e.message,true)}
+  finally{btn.disabled=false;btn.textContent=old}
 }
 // --- Установка на телефон (PWA) ----------------------------------------------------------
 // Зачем подсказка: на iPhone человек не найдёт установку сам — её дают только через

@@ -557,6 +557,64 @@ _r_tiny = _analyze(_tiny_id, store=_tiny_store, digests=_dg_tiny,
 check("analyze_empty_audio_422", _r_tiny.status == 422 and _r_tiny.body.get("error") == "audio_empty",
       (_r_tiny.status, _r_tiny.body.get("error")))
 
+# Отдельная запись для режимов: громкий звук, чтобы проверки тишины её пропустили.
+import struct as _struct
+_msid = 'nnn1nnn1nnn1nnn1'
+_mode_store = _AudioStore(_tempfile.mkdtemp(prefix='vvoice-mode-audio-'))
+_loud = b''.join(_struct.pack('<h', 12000 if (i // 160) % 2 == 0 else -12000) for i in range(16000))
+_loud_wav = b"RIFF" + (36 + len(_loud)).to_bytes(4, 'little') + b"WAVE" + b"fmt " + (16).to_bytes(4, 'little') + (1).to_bytes(2, 'little') + (1).to_bytes(2, 'little') + (16000).to_bytes(4, 'little') + (32000).to_bytes(4, 'little') + (2).to_bytes(2, 'little') + (16).to_bytes(2, 'little') + b"data" + len(_loud).to_bytes(4, 'little') + _loud
+_mode_store.save(_msid, _loud_wav)
+
+# --- Режимные кнопки: один режим — один проход LLM, кэш на каждую кнопку отдельно.
+import vvoice.records as _rec
+_lect_dir = _tempfile.mkdtemp(prefix='vvoice-lect-')
+_rec.records_dir = lambda: __import__('pathlib').Path(_lect_dir)
+_mode_dg = _DS2(_tempfile.mkdtemp(prefix='vvoice-modes-'))
+# Расшифровка уже лежит в разборе: режимная кнопка не должна звать распознавание второй раз.
+_asr_calls = []
+def _quiet_factory(path):
+    _asr_calls.append(path)
+    raise RuntimeError('ASR не должен зваться: расшифровка уже в кэше')
+_mode_dg.save(_msid, {'summary': ['старое'], 'audio': None,
+                     'utterances': [{'speaker': 'Анна', 'start_s': 0.0, 'end_s': 5.0,
+                                     'text': 'По бюджету до пятницы надо понять, укладываемся или нет.'}],
+                     'transcript': 'Анна: По бюджету до пятницы надо понять, укладываемся или нет.'})
+# _same_audio(None, ...) сравнивает отпечаток: подложим настоящий stamp через analyze невозможен,
+def _mode_llm(system, user):
+    _last_prompt.clear(); _last_prompt.append(system)
+    if 'Краткое содержание' in system:
+        return {'topic': 'Бюджет', 'summary': ['обсудили бюджет до пятницы']}
+    if 'Задачи' in system:
+        return {'items': [{'kind': 'task', 'title': 'Посчитать бюджет',
+                           'evidence': {'quote': 'По бюджету до пятницы надо понять', 'start_s': 0.0, 'end_s': 5.0}}]}
+    if 'Решения и вопросы' in system:
+        return {'decisions': ['смету считаем'], 'open_questions': ['укладываемся ли']}
+    if 'лекцию' in system or 'Лекция' in system:
+        return '# Лекция\n\n## Ключевые факты\n\nбюджет до пятницы\n\n- пункт один'
+    return {}
+_last_prompt = []
+_m1 = _analyze(_msid, store=_mode_store, digests=_mode_dg, provider_factory=_quiet_factory, call_llm=_mode_llm, mode='summary')
+check('mode_summary_ok', _m1.status == 200 and _m1.body.get('mode') == 'summary' and (_m1.body.get('summary') or [None])[0] == 'обсудили бюджет до пятницы', _m1.body)
+check('mode_summary_no_asr', _asr_calls == [], _asr_calls)
+_m2 = _analyze(_msid, store=_mode_store, digests=_mode_dg, provider_factory=_quiet_factory, call_llm=_mode_llm, mode='summary')
+check('mode_summary_cached', _m2.status == 200 and _m2.body.get('cached') is True)
+_m3 = _analyze(_msid, store=_mode_store, digests=_mode_dg, provider_factory=_quiet_factory, call_llm=_mode_llm, mode='tasks')
+check('mode_tasks_validated', _m3.status == 200 and (_m3.body.get('items') or [None])[0].get('title') == 'Посчитать бюджет', _m3.body)
+_m4 = _analyze(_msid, store=_mode_store, digests=_mode_dg, provider_factory=_quiet_factory, call_llm=_mode_llm, mode='decisions')
+check('mode_decisions_ok', _m4.status == 200 and _m4.body.get('decisions') == ['смету считаем'] and _m4.body.get('open_questions') == ['укладываемся ли'], _m4.body)
+_m5 = _analyze(_msid, store=_mode_store, digests=_mode_dg, provider_factory=_quiet_factory, call_llm=_mode_llm, mode='lecture')
+_docx = __import__('pathlib').Path(_lect_dir) / (_msid + '.docx')
+check('mode_lecture_docx', _m5.status == 200 and _docx.is_file() and _docx.stat().st_size > 1000, (_m5.status, _docx.exists()))
+# файл лекции пишется под именем сессии _msid
+check('mode_cached_separate', (_mode_dg.load(_msid) or {}).get('modes', {}).get('summary') is not None and (_mode_dg.load(_msid) or {}).get('modes', {}).get('tasks') is not None)
+_m6 = _analyze(_msid, store=_mode_store, digests=_mode_dg, provider_factory=_quiet_factory, call_llm=_mode_llm, mode='чепуха')
+check('mode_unknown_400', _m6.status == 400 and _m6.body.get('error') == 'bad_mode')
+# Маршрут: режим передаётся в payload, лекция скачивается байтами.
+_mroute = _handle('POST', '/api/v1/sessions/' + _msid + '/analyze', json.dumps({'mode': 'summary'}), store=_mode_store, digests=_mode_dg, recognizer=_quiet_factory, call_llm=_mode_llm)
+check('mode_route_ok', _mroute.status == 200 and _mroute.body.get('cached') is True, _mroute.status)
+_lroute = _handle('GET', '/api/v1/sessions/' + _msid + '/lecture', None, digests=_mode_dg)
+check('lecture_route_bytes', _lroute.status == 200 and isinstance(_lroute.body, (bytes, bytearray)) and len(_lroute.body) > 1000, _lroute.status)
+
 # Отказ облака с кодом не должен ронять обработчик: в CloudError поле code — текст, а ЧИСЛО — status.
 # Раньше int(текст) падал и сервер обрывал соединение (nginx отдавал 502 вместо ответа).
 from vvoice.errors import explain_digest_failure as _why  # noqa: E402
