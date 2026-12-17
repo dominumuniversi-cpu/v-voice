@@ -168,6 +168,10 @@ html,body,#digest,#playBox,#transcriptBox,#convs{overflow-anchor:none;-ms-overfl
 <div class="row" style="margin-top:0"><button id="convsToggle" class="ghost small">Свернуть список</button><button id="convsReload" class="ghost small">Обновить</button></div>
 <div class="conns" id="convs" style="margin-top:10px"></div>
 <p class="muted" id="convsMsg" style="margin:8px 0 0"></p></div>
+</main>
+<button id="gearBtn" class="ghost" title="Настройки моделей и сервера" style="position:fixed;top:10px;right:12px;z-index:60;padding:8px 12px;border-radius:999px;border:1px solid var(--line);background:var(--surface);box-shadow:0 4px 18px rgba(18,22,26,.12);font-size:16px;min-height:36px;display:none;align-items:center;gap:6px">⚙<span style="font-size:13px">Настройки</span></button>
+<div id="gearPanel" hidden style="position:fixed;top:56px;right:12px;z-index:60;width:min(440px,calc(100vw - 24px));max-height:calc(100vh - 70px);overflow:auto;border-radius:18px;background:var(--surface);box-shadow:0 8px 30px rgba(18,22,26,.18);padding:14px">
+<div class="row" style="margin-top:0;justify-content:space-between"><b>Настройки</b><button id="gearClose" class="ghost small">Закрыть</button></div>
 <div class="card"><h2>Модели</h2>
 <div id="settings" class="muted">Модели появятся после входа.</div>
 <div class="row"><button id="recheck" class="ghost">Проверить снова</button><button id="setupToggle" class="ghost">Настроить провайдеров</button></div>
@@ -206,6 +210,9 @@ html,body,#digest,#playBox,#transcriptBox,#convs{overflow-anchor:none;-ms-overfl
 <div class="row" id="tokenForm" style="margin-top:8px"><button id="goServer" class="small">Перейти</button><button id="forgetToken" class="ghost small">Забыть токен</button></div>
 <p class="muted" style="margin:4px 0 0;font-size:12px">Нужен, только если сервер закрыт токеном. Браузер его запомнит — в адресной строке токена не будет.</p>
 <p class="muted" id="serverMsg" style="margin-top:8px"></p></div>
+
+<p class="muted" style="margin:10px 0 0;font-size:12px">Настройки живут под шестерёнкой справа сверху: основная страница остаётся про запись и разговоры.</p>
+</div>
 </main>
 <script>
 // Сокращение для поиска элементов — в самом начале скрипта: им пользуются функции,
@@ -250,7 +257,7 @@ function setDot(cls){$('#dot').className='dot '+(cls||'')}
 // Без токена сервер запись не примет, и человек узнавал это только на «Стоп» — потеряв три часа.
 // Поэтому первая страница — вход: адрес и ключ проверяются до того, как кнопка записи оживёт.
 let ENTERED=false;
-function gate(first){const g=$('#gate');if(!g)return;g.hidden=false;if(first){const t=$('#gToken');if(t)t.focus()}}
+function gate(first){const g=$('#gate');if(!g)return;g.hidden=false;const gb=$('#gearBtn');if(gb)gb.style.display='none';const gp=$('#gearPanel');if(gp)gp.hidden=true;if(first){const t=$('#gToken');if(t)t.focus()}}
 function openApp(){
   ENTERED=true;
   // Подсказка «Скрыть» ставит флаг в localStorage страницы. Если страницу открыли по ?token=,
@@ -258,6 +265,7 @@ function openApp(){
   // сам стирает его на части настроек) подсказка возвращается, хотя человек её убрал.
   const g=$('#gate');if(g)g.hidden=true;
   const btn=$('#start');if(btn)btn.disabled=false;
+  const gb=$('#gearBtn');if(gb)gb.style.display='inline-flex';
   setDot('');say('Вход выполнен. Нажмите «Слушаю» — запись пойдёт на сервер потоком.');
   // Угол JS-объявлений: функции во второй половине файла — вызываем по факту нажатия, не по порядку.
   try{loadRecordings()}catch(e){console.warn(e)};
@@ -1782,6 +1790,13 @@ async function loadConns(){
       const body=document.createElement('div');body.className='body';
       const b=document.createElement('b');b.textContent=c.title||'(без названия)';body.appendChild(b);
       const s=document.createElement('span');s.textContent=[c.kind==='asr'?'речь':'понимание',c.model||'',c.key_set?'ключ задан':'ключ не задан'].join(' · ');body.appendChild(s);
+      const acts=document.createElement('span');acts.className='row';acts.style.margin='0';acts.style.gap='6px';
+      const on=document.createElement('button');on.className='ghost small';on.textContent=inWork[c.kind]===c.id?'в работе':'Включить';
+      if(inWork[c.kind]===c.id)on.disabled=true;
+      on.onclick=async()=>{on.disabled=true;try{const r=await fetch(server()+'/api/v1/connections/'+c.id+'/activate',{method:'POST',headers:headers(),body:JSON.stringify({kind:c.kind})});const d=await r.json();if(!r.ok){on.disabled=false;const m=document.getElementById('connMsg');if(m){m.textContent='Не включилось: '+(d.message||('код '+r.status));m.className='text warn'}return}loadConns();loadSettings()}catch(e){on.disabled=false}};
+      const del=document.createElement('button');del.className='danger small';del.textContent='Удалить';
+      del.onclick=async()=>{del.disabled=true;try{const r=await fetch(server()+'/api/v1/connections/'+c.id,{method:'DELETE',headers:headers()});if(!r.ok){del.disabled=false;return}loadConns()}catch(e){del.disabled=false}};
+      acts.appendChild(on);acts.appendChild(del);row.appendChild(acts);
       row.appendChild(body);box.appendChild(row);
     });
   }catch(e){
@@ -1802,6 +1817,60 @@ function expandServer(){
   const change=document.getElementById('serverChange');if(change)change.textContent='Свернуть';
 }
 function serverMsg(t,warn){const e2=el('serverMsg');if(!e2)return;e2.textContent=t||'';e2.className=warn?'text warn':'muted'}
+
+// --- Шестерёнка настроек: один вход в панель, вся проводка в одном месте ---
+if(el('gearBtn'))el('gearBtn').onclick=()=>{
+  const p=el('gearPanel');const willOpen=p.hidden;
+  p.hidden=!willOpen;
+  if(willOpen){try{loadSettings()}catch(e){}try{loadConns()}catch(e){}}
+};
+if(el('gearClose'))el('gearClose').onclick=()=>{el('gearPanel').hidden=true};
+if(el('recheck'))el('recheck').onclick=()=>holdScroll(()=>loadSettings());
+if(el('setupToggle'))el('setupToggle').onclick=()=>{const s=el('setup');const open=s.hidden;s.hidden=!open;el('setupToggle').textContent=open?'Скрыть настройку':'Настроить провайдеров';if(open)loadConns()};
+async function loadPresets(){
+  const sel=el('cfP');if(!sel)return;
+  try{
+    const r=await fetch(server()+'/api/v1/presets',{headers:headers()});
+    const d=await r.json();
+    const arr=(d&&d.connection_presets)||(d&&d.presets)||[];
+    sel.innerHTML='';
+    arr.forEach(pr=>{const o=document.createElement('option');o.value=pr.id||pr.provider||'';o.textContent=(pr.title||pr.provider||pr.id||'')+(pr.cost?' · '+pr.cost:'');o.dataset.kind=pr.kind||'';o.dataset.url=pr.url||'';o.dataset.model=pr.model||'';sel.appendChild(o)});
+    const hint=el('cfHint');
+    const apply=()=>{const o=sel.selectedOptions[0];if(!o)return;if(hint)hint.textContent=(o.dataset.url?'Адрес из пресета: '+o.dataset.url+'. ':'')+'Свой ключ вводится ниже.'};
+    sel.onchange=apply;apply();
+  }catch(e){if(sel)sel.innerHTML='<option value="">пресеты не загрузились</option>'}
+}
+if(el('addConn'))el('addConn').onclick=()=>{const f=el('connForm');if(!f)return;f.hidden=false;loadPresets()};
+if(el('cfX'))el('cfX').onclick=()=>{const f=el('connForm');if(f)f.hidden=true};
+if(el('cfDo'))el('cfDo').onclick=async()=>{
+  const msg=el('connMsg');const say2=(t,warn)=>{if(msg){msg.textContent=t||'';msg.className=warn?'text warn':'muted'}};
+  const kind=(el('cfKind').value||'').trim();
+  const pr=el('cfP').selectedOptions[0];
+  const title=(el('cfT').value||'').trim()||((pr&&pr.textContent)||'').split(' · ')[0];
+  const body={kind,protocol:pr?(pr.value||''):'',title:title,base_url:(el('cfU').value||'').trim()||(pr&&pr.dataset.url)||'',model:(el('cfM').value||'').trim()||(pr&&pr.dataset.model)||'',key:(el('cfK').value||'').trim()};
+  if(!body.key){say2('Впишите ключ провайдера: без ключа связка не работает.',true);return}
+  say2('Сохраняю подключение…',false);
+  try{
+    const r=await fetch(server()+'/api/v1/connections',{method:'POST',headers:headers(),body:JSON.stringify(body)});
+    const d=await r.json();
+    if(!r.ok){say2('Не сохранилось: '+(d.message||d.error||('код '+r.status)),true);return}
+    say2('Подключение сохранено.',false);
+    el('connForm').hidden=true;el('cfK').value='';
+    loadConns();
+  }catch(e){say2('Сервер не ответил: '+e.message,true)}
+};
+if(el('checkLive'))el('checkLive').onclick=async()=>{
+  const msg=el('saveMsg');const say2=(t,warn)=>{if(msg){msg.textContent=t||'';msg.className=warn?'text warn':'muted'}};
+  say2('Проверяю связку…',false);
+  try{
+    const r=await fetch(server()+'/api/v1/models/check',{method:'POST',headers:headers(),body:'{}'});
+    const d=await r.json();
+    const s=(d&&d.settings)||d||{};
+    const line=x=>(x&&x.ready?'работает':'НЕ работает')+(x&&x.connection?' — '+x.connection:'');
+    say2('Речь: '+line(s.asr)+'. Понимание: '+line(s.llm)+'.',!(s.asr&&s.asr.ready&&s.llm&&s.llm.ready));
+    loadSettings();
+  }catch(e){say2('Сервер не ответил: '+e.message,true)}
+};
 // --- Запуск -----------------------------------------------------------------------------
 // Токен НЕ живёт в адресной строке: оттуда он уходит в историю и в Referer.
 const _q=new URLSearchParams(location.search).get('token');
