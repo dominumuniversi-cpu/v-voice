@@ -1828,19 +1828,22 @@ if(el('gearClose'))el('gearClose').onclick=()=>{el('gearPanel').hidden=true};
 if(el('recheck'))el('recheck').onclick=()=>holdScroll(()=>loadSettings());
 if(el('setupToggle'))el('setupToggle').onclick=()=>{const s=el('setup');const open=s.hidden;s.hidden=!open;el('setupToggle').textContent=open?'Скрыть настройку':'Настроить провайдеров';if(open)loadConns()};
 async function loadPresets(){
+  // Список протоколов — зеркало PROTOCOLS_BY_KIND из connections.py. Правая часть — подсказка,
+  // что вводить кроме ключа; адрес и модель по умолчанию знает сервер, поле можно оставить пустым.
   const sel=el('cfP');if(!sel)return;
-  try{
-    const r=await fetch(server()+'/api/v1/presets',{headers:headers()});
-    const d=await r.json();
-    const arr=(d&&d.connection_presets)||(d&&d.presets)||[];
-    sel.innerHTML='';
-    arr.forEach(pr=>{const o=document.createElement('option');o.value=pr.id||pr.provider||'';o.textContent=(pr.title||pr.provider||pr.id||'')+(pr.cost?' · '+pr.cost:'');o.dataset.kind=pr.kind||'';o.dataset.url=pr.url||'';o.dataset.model=pr.model||'';sel.appendChild(o)});
-    const hint=el('cfHint');
-    const apply=()=>{const o=sel.selectedOptions[0];if(!o)return;if(hint)hint.textContent=(o.dataset.url?'Адрес из пресета: '+o.dataset.url+'. ':'')+'Свой ключ вводится ниже.'};
-    sel.onchange=apply;apply();
-  }catch(e){if(sel)sel.innerHTML='<option value="">пресеты не загрузились</option>'}
+  const kind=(el('cfKind').value||'llm');
+  const byKind={
+    llm:[['mistral','Mistral'],['zai','Z.AI (GLM)'],['deepseek','DeepSeek'],['anthropic','Claude (Anthropic)'],['openai','Свой шлюз (OpenAI-совместимый)'],['ollama','Ollama (свой сервер)']],
+    asr:[['whisper','Своя модель на нашем сервере — бесплатно, без ключа'],['speechmatics','Speechmatics — пробный период'],['deepgram','Deepgram — 200 $ на пробу'],['assemblyai','AssemblyAI — бесплатные часы на пробу'],['openai_asr','OpenAI Whisper API — платно за минуты'],['gladia','Gladia — бесплатные часы на пробу'],['yandex','Yandex SpeechKit'],['sber','SaluteSpeech — распознавание Сбера']]
+  };
+  sel.innerHTML='';
+  (byKind[kind]||[]).forEach(p=>{const o=document.createElement('option');o.value=p[0];o.textContent=p[1];sel.appendChild(o)});
+  const hint=el('cfHint');
+  const apply=()=>{const v=sel.value;if(hint)hint.textContent=v==='openai'||v==='ollama'?'Для этого протокола впишите адрес сервера в поле «Адрес».':'Адрес и модель подставятся сами: можно заполнить только ключ.'};
+  sel.onchange=apply;apply();
 }
 if(el('addConn'))el('addConn').onclick=()=>{const f=el('connForm');if(!f)return;f.hidden=false;loadPresets()};
+if(el('cfKind'))el('cfKind').onchange=()=>loadPresets();
 if(el('cfX'))el('cfX').onclick=()=>{const f=el('connForm');if(f)f.hidden=true};
 if(el('cfDo'))el('cfDo').onclick=async()=>{
   const msg=el('connMsg');const say2=(t,warn)=>{if(msg){msg.textContent=t||'';msg.className=warn?'text warn':'muted'}};
